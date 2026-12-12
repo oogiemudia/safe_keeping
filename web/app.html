@@ -118,6 +118,8 @@ dl.facts{display:grid;grid-template-columns:auto minmax(0,1fr);gap:7px 14px;marg
 dl.facts dt{color:var(--muted);font-weight:600}
 dl.facts dd{margin:0;overflow-wrap:anywhere}
 .flag{display:flex;gap:10px;align-items:flex-start;font-size:14px}
+.flag>span{flex:1}
+.f small.from{display:block;margin-top:3px;font-size:12px;font-weight:600;color:var(--accent-text)}
 .flag i{width:10px;height:10px;border-radius:50%;flex:none;margin-top:5px;background:var(--faint)}
 .flag.red i{background:var(--crit)} .flag.amber i{background:var(--gold)} .flag.green i{background:var(--ok)} .flag.info i{background:var(--info)}
 .flag small{display:block;color:var(--muted);font-size:12.5px}
@@ -265,7 +267,7 @@ ol.qs{margin:4px 0;padding-left:20px;display:flex;flex-direction:column;gap:4px;
 /* =============================================================== LOGIC-START
    Pure functions, no page access: tested in Node by tests/logic.test.js. */
 const L = {};
-L.PAGE_VERSION = "1.3.1+2026-12-12";
+L.PAGE_VERSION = "1.4.0+2026-12-12";
 
 /* ---------- dates: plain YYYY-MM-DD strings, read at local noon so clocks and time zones never shift a day */
 L.iso = d => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
@@ -409,9 +411,12 @@ L.clean = x => {
   const q = x.p60;
   if (kind === "p60" && q && typeof q === "object") out.p60 = {employer: s(q.employer, 80) || out.issuer, taxYear: L.taxYear(q.taxYear), pay: n(q.pay), tax: n(q.tax)};
   const z = x.visa;
-  if (z && typeof z === "object" && ["evisa", "decision", "cos", "english", "lifeinuk", "qualification", "employerletter"].includes(kind)) {
+  if (z && typeof z === "object" && ["evisa", "decision", "cos", "english", "lifeinuk", "qualification", "employerletter", "passport", "other"].includes(kind)) {
     out.vz = {type: s(z.type, 80), from: dt(z.validFrom), to: dt(z.validTo), level: L.CEFR.includes(String(z.englishLevel || "").toUpperCase()) ? String(z.englishLevel).toUpperCase() : "",
-      inEnglish: z.taughtInEnglish === true, soc: /^\d{4}$/.test(String(z.soc || "")) ? String(z.soc) : "", salary: n(z.salary), sponsor: s(z.sponsor, 80)};
+      inEnglish: z.taughtInEnglish === true, soc: /^\d{4}$/.test(String(z.soc || "")) ? String(z.soc) : "", salary: n(z.salary), sponsor: s(z.sponsor, 80),
+      jobTitle: s(z.jobTitle, 80), hours: n(z.hours), nationality: s(z.nationality, 40)};
+    for (const k of Object.keys(out.vz)) if (out.vz[k] === "" || out.vz[k] == null || out.vz[k] === false) delete out.vz[k];
+    if (!Object.keys(out.vz).length) delete out.vz;
     if (kind === "evisa" && !out.expires && out.vz.to) out.expires = out.vz.to;
   }
   if (x.inEnglish === false) out.lang = "other";
@@ -434,11 +439,12 @@ L.people = ix => {
 L.packPeople = ix => L.people(ix).filter(p => p.id === "me" || p.mortgage);
 L.personName = p => p.name || (p.id === "me" ? "You" : "Your partner");
 L.whoName = (who, ix) => who === "kids" ? "Children" : who === "home" ? "Household" : L.personName(L.people(ix).find(p => p.id === (who || "me")) || {id: "me"});
-L.whoGuess = (name, ix) => {
+L.whoGuess = (name, ix, kind) => {
   const n = String(name || "").trim().split(/\s+/)[0].toLowerCase();
   if (!n) return "me";
   const [me, p2] = L.people(ix), first = p => String(p.name || "").trim().split(/\s+/)[0].toLowerCase();
   if (first(p2) && first(p2) === n) return "p2";
+  if (first(me) && first(me) !== n && ["passport", "birth", "evisa", "decision", "school"].includes(kind)) return "kids";
   return "me";
 };
 L.whoOf = d => d.who || "me";
@@ -520,6 +526,19 @@ L.pack = (ix, today) => {
     else if (noExp) { id.docs = [noExp.id]; id.status = "check"; id.detail = "Add its expiry date so the app can check it"; }
     else if (ids.length) { id.docs = [ids[0].id]; id.status = "old"; id.detail = "Expired " + L.fmt(ids[0].expires); }
     out.push(id);
+
+    // 1b. right to live in the UK, for anyone here on a visa: lenders ask for the eVisa or BRP and look at how long it has left
+    const perms = mine.filter(d => L.is(d, "permission")), vd = p.id === "me" ? L.visa(ix) : null;
+    const settled = (vd && L.isDate(vd.ilr.granted)) || perms.some(d => L.permKind(L.permText(d)) === "ilr");
+    if (!settled && (perms.length || (vd && vd.current.type))) {
+      const rt = it("status", "Right to live in the UK", "Lenders ask anyone here on a visa for their eVisa or BRP, and look at how long it has left.");
+      const cur = perms.filter(d => L.permEnd(d)).sort((a, b) => L.permEnd(b).localeCompare(L.permEnd(a)))[0];
+      if (cur && L.permEnd(cur) >= today) { rt.docs = [cur.id]; rt.staleOn = L.permEnd(cur); rt.status = L.days(today, L.permEnd(cur)) <= 90 ? "soon" : "ok";
+        rt.detail = (L.visaName(L.permKind(L.permText(cur))) || L.kind(cur.kind).name) + " · until " + L.fmt(L.permEnd(cur)) + " (" + L.monthsBetween(today, L.permEnd(cur)) + " months left)"; }
+      else if (cur) { rt.docs = [cur.id]; rt.status = "old"; rt.detail = "Ended " + L.fmt(L.permEnd(cur)) + ": add your newest eVisa"; }
+      else rt.detail = "Add your eVisa (a PDF of your UKVI account status) or BRP";
+      out.push(rt);
+    }
 
     // 2. proof of address: a bill or letter from the last 3 months, a current account statement, or this year's council tax bill
     const addr = mine.map(d => {
@@ -748,7 +767,9 @@ L.RULE_SRC = {
   swrules: ["Immigration Rules: Appendix Skilled Worker (validity requirements SW 1.1 to SW 1.6)", "https://www.gov.uk/guidance/immigration-rules/immigration-rules-appendix-skilled-worker"],
   swguide: ["Home Office: Skilled Worker caseworker guidance, version 20.0 (3 August 2026)", "https://assets.publishing.service.gov.uk/media/6a6b4a63cceb23e86789771f/Skilled_worker__1_.pdf"],
   suit: ["Immigration Rules: Part Suitability (replaced Part 9 on 11 November 2025)", "https://WWW.GOV.UK/guidance/immigration-rules/immigration-rules-part-9-grounds-for-refusal"],
-  upload: ["GOV.UK: uploading evidence as part of your visa application", "https://gov.uk/guidance/uploading-evidence-as-part-of-your-visa-application"]
+  upload: ["GOV.UK: uploading evidence as part of your visa application", "https://gov.uk/guidance/uploading-evidence-as-part-of-your-visa-application"],
+  hc1691: ["Explanatory memorandum to the Immigration Rules changes HC 1691 (5 March 2026), paragraphs 5.57 and 5.58: identity reuse", "https://www.gov.uk/government/publications/statement-of-changes-to-the-immigration-rules-hc-1619-5-march-2026/explanatory-memorandum-to-the-statement-of-changes-in-the-immigration-rules-hc-1691-5-march-2026-accessible"],
+  idstd: ["Home Office: Identity standards for entry clearance, permission to stay and settlement, version 1.0 (22 October 2026)", "https://www.gov.uk/government/publications/ukvi-identity-standards-caseworker-guidance/identity-standards-applications-for-entry-clearance-permission-to-stay-and-settlement-accessible"]
 };
 L.VISAS = [["dependant", "Partner or child of a work visa holder (dependant)"], ["hcw", "Health and Care Worker"], ["skilled", "Skilled Worker (changing job)"], ["student", "Student"], ["graduate", "Graduate"], ["family", "Family visa"], ["other", "Another visa"],
   ["visit", "Visitor"], ["ststudent", "Short-term student"], ["parentchild", "Parent of a Child Student"], ["seasonal", "Seasonal worker"], ["domestic", "Domestic worker in a private household"], ["bail", "Immigration bail"], ["lotr", "Permission outside the rules"]];
@@ -761,11 +782,96 @@ L.SETTLE_RULES_FROM = "2027-01-27"; L.B2_SETTLE_FROM = "2027-03-26";
 L.ENGLISH_HOW = [["ukdegree", "A UK degree taught in English"], ["ecctis", "A degree from abroad taught in English, confirmed by Ecctis"], ["selt", "An approved English test (SELT)"], ["school", "GCSE, A level or Scottish qualification in English, started before 18"]];
 L.CEFR = ["A1", "A2", "B1", "B2", "C1", "C2"];
 L.addYears = (s, n) => L.addMonths(s, 12 * n);
+/* ---------- what the documents say, shared by every tab.
+   A document counts for what it is, not only for the shelf it was filed on: an eVisa filed as "other" is still an eVisa. */
+L.docText = d => [d.title, d.issuer, d.summary, d.vz && d.vz.type].filter(Boolean).join(" ");
+L.permText = d => (d.vz && d.vz.type) || [d.title, d.summary].filter(Boolean).join(" ");
+L.permEnd = d => (d.vz && L.isDate(d.vz.to) && d.vz.to) || (L.isDate(d.expires) && d.expires) || "";
+L.ROLES = {
+  passport: d => d.kind === "passport" || (d.kind === "other" && /\bpassport\b/i.test(d.title || "")),
+  permission: d => d.kind === "evisa" || (["decision", "other"].includes(d.kind) && (!!(d.vz && L.isDate(d.vz.to)) || /\b(e-?visa|brp|biometric residence|immigration status)\b/i.test(L.docText(d)))),
+  cos: d => d.kind === "cos" || (["other", "employerletter", "decision"].includes(d.kind) && /certificate of sponsorship/i.test(L.docText(d))),
+  english: d => d.kind === "english" || (["other", "qualification"].includes(d.kind) && /ecctis|naric|ielts|pte academic|languagecert|trinity|toefl|\boet\b|secure english|english language test/i.test(L.docText(d))),
+  lifeinuk: d => d.kind === "lifeinuk" || (d.kind === "other" && /life in the uk/i.test(L.docText(d))),
+  employerletter: d => d.kind === "employerletter"
+};
+L.is = (d, role) => !!(d && L.ROLES[role] && L.ROLES[role](d));
+/* The kind of permission a document shows, from its wording ("Dependant partner of a Skilled Worker" is a dependant). */
+L.permKind = text => {
+  const t = String(text || "").toLowerCase();
+  if (!t.trim()) return "";
+  if (/indefinite|settled status|settlement|\bilr\b/.test(t)) return "ilr";
+  if (/short[- ]term stud/.test(t)) return "ststudent";
+  if (/parent of a child/.test(t)) return "parentchild";
+  if (/dependa|partner of|spouse of|child of/.test(t)) return "dependant";
+  if (/health and care/.test(t)) return "hcw";
+  if (/skilled worker|tier 2/.test(t)) return "skilled";
+  if (/graduate/.test(t)) return "graduate";
+  if (/student|tier 4/.test(t)) return "student";
+  if (/seasonal/.test(t)) return "seasonal";
+  if (/domestic worker/.test(t)) return "domestic";
+  if (/visit/.test(t)) return "visit";
+  if (/family|appendix fm|spouse|fianc/.test(t)) return "family";
+  return "";                                   // the wording doesn't say: don't guess
+};
+L.visaName = k => k === "ilr" ? "Indefinite leave to remain" : (L.VISAS.find(x => x[0] === k) || [0, ""])[1];
+L.FACT_NAMES = {"current.type": "current visa", "current.expires": "date your current visa ends", "current.since": "date you started living here on a visa",
+  "job.cosDate": "certificate of sponsorship date", "job.soc": "occupation code", "job.salary": "salary", "job.sponsor": "employer", "job.title": "job title",
+  "english.how": "how you prove your English", "english.level": "English level", "sw.start": "Skilled Worker start date", "sw.expires": "Skilled Worker end date", "ilr.granted": "ILR grant date"};
+L.factValue = (path, val) => path === "current.type" ? L.visaName(val) : /expires|since|cosDate|start|granted/.test(path) && L.isDate(val) ? L.fmt(val) : path === "job.salary" ? L.money(L.num(val)) :
+  path === "english.how" ? (L.ENGLISH_HOW.find(x => x[0] === val) || [0, val])[1] : String(val);
+/* Visa and settlement details as the documents show them, each with the document it came from. */
+L.fromDocs = ix => {
+  const docs = (ix && ix.docs) || [], me = d => L.whoOf(d) === "me", f = {};
+  const put = (path, value, d) => { if (value == null || value === "" || f[path]) return; f[path] = {value, doc: d.id, title: d.title}; };
+  const latest = fn => docs.filter(d => me(d) && fn(d)).sort((a, b) => (b.date || L.permEnd(b) || "").localeCompare(a.date || L.permEnd(a) || ""))[0];
+  const perms = docs.filter(d => me(d) && L.is(d, "permission")).sort((a, b) => (L.permEnd(b) || b.date || "").localeCompare(L.permEnd(a) || a.date || ""));
+  const settled = perms.find(d => L.permKind(L.permText(d)) === "ilr");
+  if (settled) put("ilr.granted", (settled.vz && L.isDate(settled.vz.from) && settled.vz.from) || settled.date, settled);
+  const cur = perms.find(d => L.permKind(L.permText(d)) !== "ilr");
+  if (cur && !settled) { put("current.type", L.permKind(L.permText(cur)), cur); put("current.expires", L.permEnd(cur), cur); }
+  const starts = perms.filter(d => d.vz && L.isDate(d.vz.from)).sort((a, b) => a.vz.from.localeCompare(b.vz.from));
+  if (starts[0]) put("current.since", starts[0].vz.from, starts[0]);
+  const sws = perms.filter(d => L.permKind(L.permText(d)) === "skilled");
+  const swFirst = sws.filter(d => d.vz && L.isDate(d.vz.from)).sort((a, b) => a.vz.from.localeCompare(b.vz.from))[0];
+  if (swFirst) put("sw.start", swFirst.vz.from, swFirst);
+  if (sws[0] && L.permEnd(sws[0])) put("sw.expires", L.permEnd(sws[0]), sws[0]);
+  for (const d of [latest(x => L.is(x, "cos")), latest(x => L.is(x, "employerletter"))].filter(Boolean)) {
+    const z = d.vz || {};
+    if (L.is(d, "cos")) put("job.cosDate", d.date, d);
+    put("job.soc", z.soc, d); put("job.salary", z.salary, d); put("job.sponsor", z.sponsor || (L.is(d, "cos") ? "" : d.issuer), d); put("job.title", z.jobTitle, d);
+  }
+  const eng = latest(x => L.is(x, "english"));
+  if (eng) {
+    const t = L.docText(eng) + " " + String(eng.digest || "").slice(0, 3000);
+    put("english.how", /ecctis|naric/i.test(t) ? "ecctis" : /ielts|pte|languagecert|trinity|toefl|\boet\b|selt|secure english/i.test(t) ? "selt" : /\bgcse\b|a[- ]level|scottish (higher|national)/i.test(t) ? "school"
+      : eng.vz && eng.vz.inEnglish && /\b(uk|united kingdom|england|scotland|wales|northern ireland)\b/i.test(t) ? "ukdegree" : "", eng);
+    put("english.level", eng.vz && eng.vz.level, eng);
+  }
+  return f;
+};
+L.sameVal = (a, b) => {
+  const x = String(a == null ? "" : a).trim(), y = String(b == null ? "" : b).trim();
+  if (L.isDate(x) || L.isDate(y)) return x === y;
+  const nx = L.num(x), ny = L.num(y);
+  if (nx != null && ny != null && /^[£\d.,\s]+$/.test(x) && /^[£\d.,\s]+$/.test(y)) return Math.abs(nx - ny) < 1;
+  const w = t => t.toLowerCase().replace(/\b(ltd|limited|plc|llp|the|uk)\b|[^a-z0-9]/g, "");
+  return w(x) === w(y) || (!!w(x) && !!w(y) && (w(x).includes(w(y)) || w(y).includes(w(x))));
+};
+/* Your visa details: what you've typed, filled in from your documents where you haven't. "from" says where each came from;
+   "clash" lists where what you typed and a document disagree (a caseworker goes by the document). */
 L.visa = ix => {
   const v = ix && ix.visa && typeof ix.visa === "object" ? ix.visa : {}, o = {};
-  for (const k of ["current", "job", "english", "family", "sw", "ilr", "cit", "answers"]) o[k] = v[k] && typeof v[k] === "object" ? v[k] : {};
+  for (const k of ["current", "job", "english", "family", "sw", "ilr", "cit", "answers"]) o[k] = Object.assign({}, v[k] && typeof v[k] === "object" ? v[k] : {});
   o.trips = Array.isArray(v.trips) ? v.trips.filter(t => t && L.isDate(t.out) && L.isDate(t.back)) : [];
   o.stage = ["switch", "ilr", "cit"].includes(v.stage) ? v.stage : "switch";
+  o.from = {}; o.clash = [];
+  const f = L.fromDocs(ix);
+  for (const path of Object.keys(f)) {
+    const [a, b] = path.split("."), src = f[path], typed = o[a][b];
+    if (typed == null || typed === "") { o[a][b] = src.value; o.from[path] = src; }
+    else if (!L.sameVal(typed, src.value)) o.clash.push(Object.assign({path, typed}, src));
+  }
   return o;
 };
 /* Whole days abroad: the days you leave and come back count as days in the UK. */
@@ -797,7 +903,7 @@ L.inUKOn = (trips, day) => !(trips || []).some(t => L.tripDays(t) > 0 && day > t
 const R = (key, title, rule, src, ok, why, extra) => Object.assign({key, title, rule, src: L.RULE_SRC[src], status: ok ? "go" : "no", why: why || "", docs: []}, extra || {});
 const newest = (docs, f) => docs.filter(f).sort((a, b) => (b.expires || b.to || b.date || "").localeCompare(a.expires || a.to || a.date || ""))[0];
 const englishOk = (e, docs, need) => {
-  const ev = newest(docs, d => d.kind === "english" && L.whoOf(d) === "me");
+  const ev = newest(docs, d => L.is(d, "english") && L.whoOf(d) === "me");
   if (!e.how) return [false, "Choose how you'll prove your English in Your details"];
   const how = (L.ENGLISH_HOW.find(x => x[0] === e.how) || [0, e.how])[1];
   if (e.how === "selt" && L.CEFR.indexOf(e.level || "") < L.CEFR.indexOf(need)) return [false, "Your test level is " + (e.level || "not set") + "; the rule needs " + need];
@@ -823,15 +929,40 @@ const suitChecks = (v, out) => {
       a === "no", a === "no" ? "You answered no" : a === "yes" ? "You answered yes: a caseworker would weigh this under Part Suitability" : q, {type: "suitability", miss: !a}));
   }
 };
+/* Proof of identity, as the rules now read. SW 1.2(c): the applicant "must have provided" a passport or other travel
+   document that satisfactorily establishes identity and nationality. HC 1691 (March 2026) changed the general rule from
+   "provide" to "have provided" so an identity the Home Office has already fixed (fingerprints and photo taken for an
+   earlier grant) can be reused in the UK, confirmed by a face scan, without an in-date passport. The identity guidance
+   (22 October 2026) still expects a valid passport where identity can't be reused. */
+L.identityCheck = (v, docs, on, permEnds, permName, today) => {
+  const pp = newest(docs, d => L.is(d, "passport") && L.whoOf(d) === "me");
+  const inDate = !!pp && L.isDate(pp.expires) && pp.expires >= on, permOn = L.isDate(permEnds) && permEnds >= on, changed = v.answers.idchanged === "yes";
+  const reuse = !!pp && L.isDate(pp.expires) && !inDate && permOn && !changed;
+  const later = !inDate && !reuse && !!today && on > L.addMonths(today, 6);   // years ahead: what you'll hold then isn't known yet
+  const why = later && pp && L.isDate(pp.expires) ? "Your passport " + (pp.expires < today ? "expired " : "expires ") + L.fmt(pp.expires) + ", before you'd apply on " + L.fmt(on) + ". Nearer the time, either renew it or rely on identity reuse while you hold permission"
+    : !pp ? "Add your passport, even an expired one: it's the identity the Home Office already holds" : !L.isDate(pp.expires) ? "Add your passport's expiry date"
+    : inDate ? "Passport valid until " + L.fmt(pp.expires)
+    : reuse ? "Passport expired " + L.fmt(pp.expires) + ", but you don't need a new one: you hold current permission" + (permName ? " (" + permName + ")" : "") + " until " + L.fmt(permEnds) + " and your details haven't changed, so your identity is reused. You confirm it with a face scan in the UK Immigration: ID Check app; check your UKVI account details are up to date first"
+    : changed ? "Passport expired " + L.fmt(pp.expires) + " and your name, date of birth or nationality has changed since your last grant, so your identity can't simply be reused: a valid passport is expected"
+    : L.isDate(permEnds) ? "Passport expired " + L.fmt(pp.expires) + " and your current permission ends " + L.fmt(permEnds) + ", before you apply: a valid passport is expected"
+    : "Passport expired " + L.fmt(pp.expires) + ": add your eVisa (or the date your current visa ends) to see if your identity can be reused";
+  return R("passport", "Proof of identity", "The applicant must have provided a passport or other travel document which satisfactorily establishes their identity and nationality (Appendix Skilled Worker, SW 1.2(c)). Since the March 2026 rule change (HC 1691) the rules say “have provided”: if the Home Office has already confirmed your identity, with fingerprints and photo taken for an earlier grant, it can be reused for an application made in the UK, and you don't have to prove it again with an in-date passport; you confirm it with a face scan in the UK Immigration: ID Check app. The Home Office identity guidance (22 October 2026) still expects a valid passport where identity can't be reused, for example if your name or nationality has changed. Travel isn't part of this rule, but you'd need a valid passport to travel.", "idstd",
+    inDate || reuse, why, {docs: pp ? [pp.id] : [], type: "validity", miss: later || !pp || !L.isDate(pp.expires) || (!inDate && !L.isDate(permEnds) && !changed), reuse, srcs: [L.RULE_SRC.swrules, L.RULE_SRC.hc1691]});
+};
+/* What you typed and what your documents say, side by side: a caseworker goes by the documents. */
+L.matchCheck = v => {
+  const n = Object.keys(v.from).length;
+  if (!n && !v.clash.length) return null;
+  return R("match", "Your details match your documents", "A caseworker decides on the documents. Where what you've typed and a document disagree, the document is what they'll go by.", "upload",
+    !v.clash.length, v.clash.length ? v.clash.map(c => L.FACT_NAMES[c.path] + ": you typed " + L.factValue(c.path, c.typed) + ", your " + c.title + " says " + L.factValue(c.path, c.value)).join("; ") : n + " detail" + (n === 1 ? "" : "s") + " filled in from your documents", {type: "evidence", miss: true, docs: [...new Set(v.clash.map(c => c.doc))]});
+};
 L.switchChecks = (ix, today) => {
   const v = L.visa(ix), c = v.current, j = v.job, e = v.english, f = v.family, docs = ix.docs || [], out = [];
   const on = L.isDate(j.applyOn) && j.applyOn >= today ? j.applyOn : today, when = on === today ? "today" : L.fmt(on);
   const vName = (L.VISAS.find(x => x[0] === c.type) || [0, ""])[1];
   out.push(R("allowed", "You can switch from your current visa", "You can't switch to a Skilled Worker visa from inside the UK if you're on a visit visa, a short-term student visa, a Parent of a Child Student visa, a seasonal worker visa, a domestic worker in a private household visa, immigration bail, or permission given outside the rules.", "switchTo",
     !!c.type && !L.NO_SWITCH.includes(c.type), !c.type ? "Choose your current visa in Your details" : L.NO_SWITCH.includes(c.type) ? vName + ": you'd have to leave and apply from abroad" : vName + (c.type === "student" ? ". Students have extra conditions about finishing their course: check them" : ""), {type: "validity", miss: !c.type}));
-  const pp = newest(docs, d => d.kind === "passport" && L.whoOf(d) === "me");
-  out.push(R("passport", "A valid passport", "Your identity is checked against a valid passport or travel document; you'll need a valid passport or other document that shows your identity and nationality.", "docs",
-    !!pp && L.isDate(pp.expires) && pp.expires >= on, !pp ? "Add your passport" : !L.isDate(pp.expires) ? "Add your passport's expiry date" : pp.expires >= on ? "Expires " + L.fmt(pp.expires) : "Expired " + L.fmt(pp.expires), {docs: pp ? [pp.id] : [], type: "validity", miss: !pp || !L.isDate(pp.expires)}));
+  out.push(L.identityCheck(v, docs, on, c.expires, vName, today));
   const by = L.isDate(j.cosDate) ? L.addMonths(j.cosDate, 3) : "";
   out.push(R("cos", "Certificate of sponsorship no more than 3 months old", "The applicant must have a certificate of sponsorship issued to them by their sponsor no more than 3 months before the date of application (Appendix Skilled Worker, SW 1.2(d)). If it was assigned too early, the application may be rejected.", "swrules",
     !!by && on <= by && on >= j.cosDate, !by ? "Add the date your employer assigned your certificate of sponsorship" : on < j.cosDate ? "Not assigned yet: it's dated " + L.fmt(j.cosDate) : on <= by ? "Apply by " + L.fmt(by) + (j.cosRef ? " · reference " + j.cosRef : "") : "More than 3 months: it was assigned on " + L.fmt(j.cosDate), {by, type: "validity", miss: !by || on < j.cosDate}));
@@ -868,6 +999,7 @@ L.switchChecks = (ix, today) => {
     out.push(R("family", "Your partner and children can come with you", "Your partner and children apply separately as your dependants, with proof of your relationship. If your job is medium skilled, or you're switching as a care worker, your partner or child can't switch to this visa as your dependant.", "family",
       !miss.length, miss.length ? "Missing: " + miss.join("; ") : "Relationship documents and passports on file", {docs: [mar && mar.id, ...births.map(d => d.id), ...famPass.map(d => d.id)].filter(Boolean), type: "dependants", miss: higher}));
   }
+  const mc = L.matchCheck(v); if (mc) out.push(mc);
   return out;
 };
 
@@ -891,12 +1023,13 @@ L.ilrChecks = (ix, today) => {
   const w = d ? L.worst12(v.trips, d.start, on) : {days: 0};
   out.push(R("away", "No more than 180 days abroad in any 12 months", "You must have spent no more than 180 days outside the UK in any 12 months. Only whole days count: the days you leave and come back count as days in the UK.", "absences",
     !!d && w.days <= 180, !d ? "Add the date your Skilled Worker visa started" : w.days ? "Most in any 12 months: " + w.days + " days (" + L.fmt(w.from, false) + " to " + L.fmt(w.to) + ")" + (w.days > 180 ? ", over the limit" : "") : "No trips abroad logged", {type: "eligibility", miss: !d}));
+  out.push(L.identityCheck(v, docs, on, v.sw.expires || v.current.expires, v.sw.expires ? "Skilled Worker" : L.visaName(v.current.type), today));
   suitChecks(v, out);
   const eng = englishOk(v.english, docs, on >= L.B2_SETTLE_FROM ? "B2" : "B1");
   out.push(R("english", "English at level B2", "Settlement applications made on or after 26 March 2027 must show English equivalent to level B2 in reading, writing, speaking and listening (it was B1).", "b2", eng[0], eng[1], {docs: eng[2] ? [eng[2].id] : [], type: "eligibility", miss: !eng[0] && !/needs B|level is/.test(eng[1])}));
-  const liuk = newest(docs, x => x.kind === "lifeinuk" && L.whoOf(x) === "me");
+  const liuk = newest(docs, x => L.is(x, "lifeinuk") && L.whoOf(x) === "me");
   out.push(R("liuk", "Passed the Life in the UK test", "You must have passed the Life in the UK test before you apply. The pass doesn't expire.", "ilrElig", !!liuk, liuk ? "Passed" + (liuk.date ? " on " + L.fmt(liuk.date) : "") : "Book and pass the test, then add the pass letter", {docs: liuk ? [liuk.id] : [], type: "eligibility", miss: true}));
-  const letter = newest(docs, x => x.kind === "employerletter" && L.whoOf(x) === "me" && x.date);
+  const letter = newest(docs, x => L.is(x, "employerletter") && L.whoOf(x) === "me" && x.date);
   const fresh = letter && Math.abs(L.days(letter.date, on)) <= 92;
   out.push(R("sponsor", "Your employer confirms they still need you", "You must continue to be needed for your job and meet the salary requirements after you get ILR. You'll need a document from your employer (sponsor) to confirm this. The app looks for one dated within 3 months of applying.", "ilrElig",
     !!fresh, fresh ? letter.title + " · " + L.fmt(letter.date) : letter ? "Your employer letter is from " + L.fmt(letter.date) + "; get a new one near the time" : "Ask your employer for the letter near the time", {docs: letter ? [letter.id] : [], type: "eligibility", miss: true}));
@@ -908,6 +1041,7 @@ L.ilrChecks = (ix, today) => {
   const slipOk = slip && L.days(slip.pay.payDate, on) <= 31, stOk = st && L.days(L.span(st)[1], on) <= 31;
   out.push(R("payproof", "Proof of your latest pay", "Payslip and bank or building society statements covering the most recent month's pay should be dated no earlier than 31 days before the date of application.", "swguide",
     !!slipOk && !!stOk, (slipOk ? "Payslip " + L.fmt(slip.pay.payDate) : "Add your latest payslip") + " · " + (stOk ? "statement to " + L.fmt(L.span(st)[1]) : "add the statement your pay goes into"), {docs: [slipOk && slip.id, stOk && st.id].filter(Boolean), type: "evidence", miss: true}));
+  const mc = L.matchCheck(v); if (mc) out.push(mc);
   return out;
 };
 
@@ -925,7 +1059,7 @@ L.citChecks = (ix, today) => {
     a1 + " days abroad in the 12 months to " + L.fmt(on) + (a1 > 90 && a1 <= 100 ? " (over 90, within the 100 normally disregarded)" : a1 > 100 ? " (over 100)" : ""), {type: "eligibility"}));
   out.push(R("breach", "No breach of immigration law in 5 years", "You must not have been in breach of the immigration laws in the 5 years before applying.", "an", v.answers.breach === "no", v.answers.breach === "no" ? "You answered no breaches" : v.answers.breach === "yes" ? "You answered there was a breach" : "Answer the question in Your details", {type: "suitability", miss: !v.answers.breach}));
   out.push(R("character", "Good character", "You must be of good character. The guidance looks at things like criminal records, immigration history, and unpaid tax or debts to the government.", "an", v.answers.character === "no", v.answers.character === "no" ? "You answered nothing affects it" : v.answers.character === "yes" ? "You answered something may affect it" : "Answer the question in Your details", {type: "suitability", miss: !v.answers.character}));
-  const eng = englishOk(v.english, docs, "B1"), liuk = newest(docs, x => x.kind === "lifeinuk" && L.whoOf(x) === "me");
+  const eng = englishOk(v.english, docs, "B1"), liuk = newest(docs, x => L.is(x, "lifeinuk") && L.whoOf(x) === "me");
   out.push(R("english", "English at B1 or higher, and the Life in the UK test", "You must be able to communicate in English to an acceptable level (B1 or higher for approved qualifications) and have passed the Life in the UK test.", "an", eng[0] && !!liuk, !liuk ? "Add your Life in the UK pass letter" + (eng[0] ? "" : "; " + eng[1]) : eng[1], {docs: [eng[2] && eng[2].id, liuk && liuk.id].filter(Boolean), type: "eligibility", miss: true}));
   out.push(R("referees", "Two referees", "Your application must be endorsed by 2 referees, each of whom has known you for at least 3 years.", "an", !!v.cit.referees, v.cit.referees ? "You've chosen your 2 referees" : "Choose 2 people who've known you 3 years or more, then tick it in Your details", {type: "evidence", miss: true}));
   return out;
@@ -962,16 +1096,19 @@ L.bundle = (ix, stage, today) => {
   const item = (label, d, state, why) => ({label, doc: d ? d.id : null, state: d && d.lang === "other" && !d.translated && state === "ok" ? "translate" : state, why: d && d.lang === "other" && !d.translated && state === "ok" ? "Not in English: add a certified translation to it" : why});
   const sections = [];
   const sec = (name, items) => { if (items.length) sections.push({name, items}); };
-  const pass = newest(docs, d => d.kind === "passport" && me(d));
-  const passItem = item("Passport", pass, !pass ? "missing" : L.isDate(pass.expires) && pass.expires >= on ? "ok" : "old", !pass ? "Add your passport" : !L.isDate(pass.expires) ? "Add its expiry date" : pass.expires >= on ? "Valid until " + L.fmt(pass.expires) : "Expired " + L.fmt(pass.expires));
-  const evisas = docs.filter(d => d.kind === "evisa" && me(d)).sort((a, b) => (b.expires || "").localeCompare(a.expires || ""));
+  const pass = newest(docs, d => L.is(d, "passport") && me(d));
+  const idc = stage === "cit" ? null : L.identityCheck(v, docs, on, stage === "ilr" ? (v.sw.expires || v.current.expires) : v.current.expires, "", today);
+  const passItem = item(idc && idc.reuse ? "Passport (expired: identity reused)" : "Passport", pass, !pass ? "missing" : L.isDate(pass.expires) && pass.expires >= on ? "ok" : idc && idc.reuse ? "ok" : "old",
+    !pass ? "Add your passport" : !L.isDate(pass.expires) ? "Add its expiry date" : pass.expires >= on ? "Valid until " + L.fmt(pass.expires) : idc && idc.reuse ? "Expired " + L.fmt(pass.expires) + ": your identity is confirmed by a face scan in the ID Check app" : "Expired " + L.fmt(pass.expires));
+  const evisas = docs.filter(d => L.is(d, "permission") && me(d)).sort((a, b) => (L.permEnd(b) || "").localeCompare(L.permEnd(a) || ""));
   if (stage === "switch") {
     sec("Identity", [passItem]);
     const ev = evisas[0];
-    sec("Current permission", [item("eVisa or BRP showing your current permission", ev, !ev ? "missing" : L.isDate(ev.expires) && ev.expires >= on ? "ok" : L.isDate(ev.expires) ? "old" : "ok", !ev ? "Add a copy of your UKVI account status or BRP" : L.isDate(ev.expires) ? "Valid until " + L.fmt(ev.expires) : "Check its end date")]);
-    const cos = newest(docs, d => d.kind === "cos");
+    const evEnd = ev ? L.permEnd(ev) : "";
+    sec("Current permission", [item("eVisa or BRP showing your current permission", ev, !ev ? "missing" : evEnd && evEnd >= on ? "ok" : evEnd ? "old" : "ok", !ev ? "Add a copy of your UKVI account status or BRP" : evEnd ? "Valid until " + L.fmt(evEnd) : "Check its end date")]);
+    const cos = newest(docs, d => L.is(d, "cos"));
     sec("Certificate of sponsorship", [Object.assign(item("Certificate of sponsorship details", cos, cos ? "ok" : "info", cos ? "For reference: you type the reference number into the form" + (j.cosRef ? " (" + j.cosRef + ")" : "") : "It's an electronic record: you type its reference number into the form" + (j.cosRef ? " (" + j.cosRef + ")" : "")), {optional: true})]);
-    const e = v.english, eng = docs.filter(d => d.kind === "english" && me(d)), deg = newest(docs, d => d.kind === "qualification" && me(d));
+    const e = v.english, eng = docs.filter(d => L.is(d, "english") && me(d)), deg = newest(docs, d => d.kind === "qualification" && me(d) && !L.is(d, "english"));
     const engItems = v.current.type === "hcw" ? [{label: "English", doc: null, state: "info", why: "Not needed: switching from Health and Care Worker", optional: true}] : eng.length ? eng.map(d => item(d.title, d, "ok", e.how === "selt" ? "Test level " + (e.level || "not set") : "")) : [item("English language evidence", null, "missing", "Add your Ecctis statement, degree or test certificate")];
     if (deg && (e.how === "ecctis" || e.how === "ukdegree")) engItems.push(item("Degree certificate", deg, "ok", "Supports the Ecctis statement or UK degree"));
     sec("English language", engItems);
@@ -991,12 +1128,12 @@ L.bundle = (ix, stage, today) => {
       sec("Your partner and children", rel);
     }
   } else if (stage === "ilr") {
-    const old = docs.filter(d => d.kind === "passport" && me(d) && d !== pass);
+    const old = docs.filter(d => L.is(d, "passport") && me(d) && d !== pass);
     sec("Identity", [passItem].concat(old.map(d => Object.assign(item("Earlier passport (travel stamps)", d, "ok", L.isDate(d.expires) ? "Expired " + L.fmt(d.expires) : ""), {optional: true}))));
-    sec("Immigration history", evisas.length ? evisas.map(d => item(d.title, d, "ok", L.isDate(d.expires) ? "To " + L.fmt(d.expires) : "")) : [item("eVisa or BRPs for each grant of permission", null, "missing", "Add them")]);
-    const liuk = newest(docs, d => d.kind === "lifeinuk" && me(d)), eng = newest(docs, d => d.kind === "english" && me(d));
+    sec("Immigration history", evisas.length ? evisas.map(d => item(d.title, d, "ok", L.permEnd(d) ? "To " + L.fmt(L.permEnd(d)) : "")) : [item("eVisa or BRPs for each grant of permission", null, "missing", "Add them")]);
+    const liuk = newest(docs, d => L.is(d, "lifeinuk") && me(d)), eng = newest(docs, d => L.is(d, "english") && me(d));
     sec("Life in the UK and English", [item("Life in the UK test pass", liuk, liuk ? "ok" : "missing", liuk ? "" : "Pass the test and add the letter"), item("English language evidence (B2 from 26 March 2027)", eng, eng ? "ok" : "missing", eng ? "" : "Add it")]);
-    const letter = newest(docs, d => d.kind === "employerletter" && me(d) && d.date);
+    const letter = newest(docs, d => L.is(d, "employerletter") && me(d) && d.date);
     const slip = newest(docs, d => d.kind === "payslip" && me(d) && d.pay && L.isDate(d.pay.payDate) && d.pay.payDate <= on);
     const st = newest(docs, d => d.kind === "statement" && d.acct && d.acct.main && me(d) && L.span(d) && L.span(d)[1] <= on);
     const p60 = newest(docs, d => d.kind === "p60" && me(d));
@@ -1007,9 +1144,9 @@ L.bundle = (ix, stage, today) => {
     sec("Time outside the UK", [{label: "List of trips abroad", doc: null, text: "trips", state: "ok", why: v.trips.length + " trips, made from your trips log"}]);
   } else {
     sec("Identity", [passItem]);
-    const ilrDoc = newest(docs, d => (d.kind === "evisa" || d.kind === "decision") && me(d));
+    const ilrDoc = newest(docs, d => (L.is(d, "permission") || d.kind === "decision") && me(d) && L.permKind(L.permText(d)) === "ilr") || newest(docs, d => (L.is(d, "permission") || d.kind === "decision") && me(d) && !L.permKind(L.permText(d)));
     sec("Settled status", [item("eVisa or letter showing indefinite leave to remain", ilrDoc, ilrDoc ? "ok" : "missing", ilrDoc ? "" : "Add it")]);
-    const liuk = newest(docs, d => d.kind === "lifeinuk" && me(d)), eng = newest(docs, d => d.kind === "english" && me(d));
+    const liuk = newest(docs, d => L.is(d, "lifeinuk") && me(d)), eng = newest(docs, d => L.is(d, "english") && me(d));
     sec("Life in the UK and English", [item("Life in the UK test pass", liuk, liuk ? "ok" : "missing", ""), item("English language evidence (B1 or higher)", eng, eng ? "ok" : "missing", "")]);
     sec("Time outside the UK", [{label: "List of trips abroad", doc: null, text: "trips", state: "ok", why: v.trips.length + " trips, made from your trips log"}]);
   }
@@ -1042,14 +1179,25 @@ L.bundleText = (ix, stage, sections, dec) => {
 L.stageDocs = (ix, stage, today) => {
   const docs = ix.docs || [], ids = new Set(), add = d => d && ids.add(d.id);
   for (const c of L.visaChecks(ix, stage, today)) c.docs.forEach(id => ids.add(id));
-  add(newest(docs, d => d.kind === "evisa" && L.whoOf(d) === "me"));
-  if (stage === "switch") add(newest(docs, d => d.kind === "cos"));
+  add(newest(docs, d => L.is(d, "permission") && L.whoOf(d) === "me"));
+  if (stage === "switch") add(newest(docs, d => L.is(d, "cos")));
   if (stage === "ilr") {
     L.pack(ix, today).filter(i => i.who === "me" && /^me:pay/.test(i.key)).forEach(i => i.docs.forEach(id => ids.add(id)));
     docs.filter(d => d.kind === "p60" && L.whoOf(d) === "me").sort((a, b) => ((b.p60 && b.p60.taxYear) || "").localeCompare((a.p60 && a.p60.taxYear) || "")).slice(0, 2).forEach(add);
   }
-  if (stage === "cit") docs.filter(d => (d.kind === "evisa" || d.kind === "decision") && L.whoOf(d) === "me").forEach(add);
+  if (stage === "cit") docs.filter(d => (L.is(d, "permission") || d.kind === "decision") && L.whoOf(d) === "me").forEach(add);
   return docs.filter(d => ids.has(d.id));
+};
+/* Where a document is used across the app: the mortgage pack, the visa bundles, the visa details it fills in. */
+L.usage = (ix, id, today) => {
+  const out = [];
+  for (const i of L.pack(ix, today)) if (i.docs.includes(id)) out.push({tab: "pack", text: "Mortgage pack: " + i.title});
+  for (const [st, name] of [["switch", "Skilled Worker switch"], ["ilr", "ILR"], ["cit", "Citizenship"]])
+    for (const sc of L.bundle(ix, st, today)) for (const it of sc.items) if (it.doc === id) out.push({tab: "visa", stage: st, text: name + " bundle: " + sc.name + " › " + it.label});
+  const v = L.visa(ix), filled = Object.keys(v.from).filter(p => v.from[p].doc === id);
+  if (filled.length) out.push({tab: "visa", text: "Fills in your visa details: " + filled.map(p => L.FACT_NAMES[p] + " (" + L.factValue(p, v.from[p].value) + ")").join(", ")});
+  for (const c of v.clash) if (c.doc === id) out.push({tab: "visa", clash: true, text: "Disagrees with Your details: " + L.FACT_NAMES[c.path] + " is " + L.factValue(c.path, c.value) + " here, you typed " + L.factValue(c.path, c.typed)});
+  return out;
 };
 L.tripsText = trips => ["Trips outside the UK (whole days away; the days you leave and come back count as in the UK)", ""]
   .concat((trips || []).slice().sort((a, b) => a.out.localeCompare(b.out)).map(t => L.fmt(t.out) + " to " + L.fmt(t.back) + ": " + L.tripDays(t) + " days" + (t.where ? ", " + t.where : "") + (t.why ? " (" + t.why + ")" : "")))
@@ -1066,7 +1214,7 @@ L.visaJobs = (ix, today, add) => {
   if (d && !L.isDate(v.ilr.granted)) {
     if (d.five) add("ilr5:" + d.five, "Apply for ILR between " + L.fmt(d.five) + " and " + L.fmt(d.fiveBy) + ": the 5-year route closes 28 days after", L.addDays(d.five, -60), "visa");
     const due = d.five || d.ten;
-    if (!(ix.docs || []).some(x => x.kind === "lifeinuk")) add("liuk:" + due, "Pass the Life in the UK test before applying for ILR on " + L.fmt(due), L.addDays(due, -240), "visa");
+    if (!(ix.docs || []).some(x => L.is(x, "lifeinuk"))) add("liuk:" + due, "Pass the Life in the UK test before applying for ILR on " + L.fmt(due), L.addDays(due, -240), "visa");
     const w = L.worst12(v.trips, d.start, d.five || d.ten);
     if (w.days > 150) add("trips:" + w.to + ":" + w.days, "Trips abroad: " + w.days + " days in 12 months (limit 180)", today, "visa");
   }
@@ -1385,7 +1533,7 @@ Answer with ONLY this JSON object, no other words:
 "payslip": {"employer": string, "payDate": string, "frequency": "weekly"|"fortnightly"|"four-weekly"|"monthly", "gross": number|null, "net": number|null, "taxCode": string|null, "pension": number|null, "hours": number|null, "ytdGross": number|null} or null (for several payslips in one document, the latest),
 "statement": {"bank": string, "accountType": "current"|"savings"|"lisa"|"credit card"|"loan"|"other", "last4": string|null, "opening": the balance at the start of the earliest period|null, "closing": the balance at the end of the latest|null, "salaryIn": [{"from": payer name, "amount": number, "date": string}] every salary payment in} or null,
 "p60": {"employer": string, "taxYear": "2025/26" style, "pay": number|null, "tax": number|null} or null,
-"visa": for an eVisa, BRP, visa or Home Office letter, certificate of sponsorship details, English test or degree, Life in the UK pass, qualification or employer letter: {"type": the visa or permission type|null, "validFrom": string|null, "validTo": string|null, "englishLevel": "B1"|"B2"|"C1"|"C2"|null, "taughtInEnglish": true|false|null, "soc": 4-digit occupation code|null, "salary": yearly number|null, "sponsor": employer name|null}, otherwise null,
+"visa": for a passport, eVisa, BRP, visa or Home Office letter, certificate of sponsorship details, English test or degree, Life in the UK pass, qualification or employer letter: {"type": the visa or permission type in its own words, e.g. "Dependant partner of a Health and Care Worker" or "Skilled Worker"|null, "validFrom": string|null, "validTo": string|null, "englishLevel": "B1"|"B2"|"C1"|"C2"|null, "taughtInEnglish": true|false|null, "soc": 4-digit occupation code|null, "salary": yearly number|null, "sponsor": employer name|null, "jobTitle": string|null, "hours": weekly number|null, "nationality": string|null}, otherwise null,
 "notes": [{"level": "red"|"amber"|"green", "text": string, "date": string|null, "amount": number|null}],
 "issues": [{"level": "red"|"amber", "text": string, "page": number|null}],
 "inEnglish": true if the document is in English (or Welsh), false if any of it is in another language,
@@ -1412,7 +1560,7 @@ Answer with ONLY this JSON object, no other words:
 "facts": [up to 60 short lines, each ending with its page, e.g. "Closing balance 30 Sep 2026 £1,204.50 (p12)": names, employer, job title, occupation code, salary and hours, pay dates and amounts, tax codes, balances at the start and end of each month, visa types and validity, conditions, sponsor, English level, qualification, anything a mortgage underwriter or UKVI caseworker would rely on],
 "payslips": [{"employer": string, "payDate": string, "frequency": string, "gross": number|null, "net": number|null, "taxCode": string|null, "pension": number|null, "hours": number|null, "ytdGross": number|null}],
 "statement": {"bank": string, "accountType": string, "last4": string|null, "periods": [{"from": string, "to": string, "opening": number|null, "closing": number|null}], "salaryIn": [{"from": payer, "amount": number, "date": string}]} or null,
-"visa": {"type": string|null, "validFrom": string|null, "validTo": string|null, "englishLevel": string|null, "taughtInEnglish": true|false|null, "soc": string|null, "salary": number|null, "sponsor": string|null} or null,
+"visa": {"type": string|null, "validFrom": string|null, "validTo": string|null, "englishLevel": string|null, "taughtInEnglish": true|false|null, "soc": string|null, "salary": number|null, "sponsor": string|null, "jobTitle": string|null, "hours": number|null, "nationality": string|null} or null,
 "notes": [{"level": "red"|"amber"|"green", "text": string, "date": string|null, "amount": number|null, "page": number}],
 "issues": [{"level": "red"|"amber", "text": string, "page": number|null}],
 "inEnglish": true|false}`;
@@ -1552,7 +1700,7 @@ async function readWhole(files, key, title) {
     }
     if (!x || typeof x !== "object") throw {message: "Claude's answer couldn't be read. Read it again" + (plan.single ? "." : ": the pages already read are kept.")};
     const c = L.clean(x);
-    c.who = L.whoGuess(c.person, S.ix);
+    c.who = L.whoGuess(c.person, S.ix, c.kind);
     c.read = "claude";
     c.readOf = {read: list.length, text: list.length - picPages.length, parts: plan.parts.length, at: Date.now()};
     if (S.ix && S.ix.reads) { delete S.ix.reads[key]; save(); }
@@ -1719,6 +1867,13 @@ function readingCard(d, pagesTotal) {
     ${d.digest ? `<details class="rule"><summary>What it says</summary><p style="white-space:pre-wrap">${esc(d.digest)}</p></details>` : ""}
     ${S.mode === "app" ? `<button class="btn ${st === "full" ? "quiet" : ""}" data-act="reread"><svg class="ic"><use href="#i-spark"/></svg>${st === "full" ? "Read it again" : "Read every page"}</button>` : ""}</div>`;
 }
+function usageCard(d) {
+  const u = L.usage(S.ix, d.id, L.today());
+  return `<div class="card"><h3>Where it's used</h3>
+    ${u.length ? u.map(x => `<div class="flag ${x.clash ? "amber" : "green"}"><i></i><span>${esc(x.text)}</span><button class="btn small quiet" data-go="${x.tab === "pack" ? "pack" : "visa"}"${x.stage ? ` data-vstage="${esc(x.stage)}"` : ""}>Open</button></div>`).join("")
+      : `<p class="small muted">Not used in your mortgage pack, a visa bundle or your visa details yet.${L.readState(d) === "none" ? " If Claude reads it, the app can tell what it is." : ""}</p>`}
+  </div>`;
+}
 function vDoc() {
   const d = S.ix.docs.find(x => x.id === openId);
   if (!d) { openId = null; return vDocs(); }
@@ -1733,6 +1888,7 @@ function vDoc() {
       ${factsOf(d)}</div>
     ${notes.length ? `<div class="card"><h3>What a lender might ask about</h3>${notes.map(noteRow).join("")}<p class="hint">From Claude's reading of this document. Check anything that looks wrong against the document itself.</p></div>` : ""}
     ${readingCard(d, pagesTotal)}
+    ${usageCard(d)}
     <div class="card"><div class="row between"><h3>${more ? "Pages " + (from + 1) + "–" + upTo + " of " + pagesTotal : pagesTotal + " page" + (pagesTotal === 1 ? "" : "s")}</h3><button class="link" data-act="zoom">${zoom ? "Fit to screen" : "Zoom in"}</button></div>
       <div class="pages${zoom ? " zoom" : ""}" data-pages="${esc(d.files.map(f => f.fid).join(","))}" data-max="${upTo - from}" data-from="${from}"><div class="empty"><span class="spin"></span>Opening…</div></div>
       ${pagesTotal > 1 && !allPages ? `<button class="btn quiet" data-act="allpages">${pagesTotal > step ? "Show pages 1–" + step + " of " + pagesTotal : "Show all " + pagesTotal + " pages"}</button>` : ""}
@@ -1930,14 +2086,19 @@ function ruleRow(c) {
     <div class="row between" style="flex-wrap:nowrap;align-items:flex-start"><b>${esc(c.title)}</b><span class="tag ${ok ? "ok" : "bad"}">${ok ? "Go" : "No"}</span></div>
     <p class="d">${esc(c.why)}</p>
     ${ds.length ? `<div class="chips">${ds.map(x => `<button class="chip" data-open="${esc(x.id)}">${esc(x.title)}</button>`).join("")}</div>` : ""}
-    <details class="rule"><summary>The rule</summary><p>${esc(c.rule)}</p><p><button class="link" data-url="${esc(c.src[1])}">${esc(c.src[0])}</button></p>${c.link && c.link !== c.src[1] ? `<p><button class="link" data-url="${esc(c.link)}">Open the list</button></p>` : ""}<p class="hint">Checked ${esc(L.fmt(L.VISA_CHECKED))}</p></details>
+    <details class="rule"><summary>The rule</summary><p>${esc(c.rule)}</p><p><button class="link" data-url="${esc(c.src[1])}">${esc(c.src[0])}</button></p>${(c.srcs || []).map(x => `<p><button class="link" data-url="${esc(x[1])}">${esc(x[0])}</button></p>`).join("")}${c.link && c.link !== c.src[1] ? `<p><button class="link" data-url="${esc(c.link)}">Open the list</button></p>` : ""}<p class="hint">Checked ${esc(L.fmt(L.VISA_CHECKED))}</p></details>
   </div></div>`;
 }
-const fld = (label, path, type, val, extra) => `<label class="f">${esc(label)}<input type="${type}" data-v="${path}" ${type === "number" ? `inputmode="decimal"` : ""} value="${esc(val == null ? "" : val)}" ${extra || ""}></label>`;
-const sel = (label, path, opts, val) => `<label class="f">${esc(label)}<select data-v="${path}"><option value="">Choose…</option>${opts.map(([k, n]) => `<option value="${esc(k)}" ${val === k ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></label>`;
+let FROM = {};                               // which visa details came from which document, for the form being drawn
+const fromTag = path => FROM[path] ? `<small class="from">From your ${esc(FROM[path].title)}</small>` : "";
+const fld = (label, path, type, val, extra) => `<label class="f">${esc(label)}<input type="${type}" data-v="${path}" ${type === "number" ? `inputmode="decimal"` : ""} value="${esc(val == null ? "" : val)}" ${extra || ""}>${fromTag(path)}</label>`;
+const sel = (label, path, opts, val) => `<label class="f">${esc(label)}<select data-v="${path}"><option value="">Choose…</option>${opts.map(([k, n]) => `<option value="${esc(k)}" ${val === k ? "selected" : ""}>${esc(n)}</option>`).join("")}</select>${fromTag(path)}</label>`;
 const tick = (label, path, on, dated) => `<label class="toggle">${esc(label)}<input type="checkbox" data-vb="${path}" ${dated ? `data-dated="1"` : ""} ${on ? "checked" : ""}></label>`;
 function detailsCard(st, v) {
   const c = v.current, j = v.job, e = v.english, f = v.family, edu = L.EDU_CODES.includes(String(j.soc || "")), yn = [["no", "No"], ["yes", "Yes"]];
+  FROM = v.from;
+  const t = L.today(), pp = (S.ix.docs || []).filter(d => L.is(d, "passport") && L.whoOf(d) === "me").sort((a, b) => (b.expires || "").localeCompare(a.expires || ""))[0];
+  const idq = pp && L.isDate(pp.expires) && pp.expires < L.addMonths(t, 12) ? sel("Has your name, date of birth or nationality changed since your current visa was granted?", "answers.idchanged", yn, v.answers.idchanged) : "";
   const eng = `${sel("How you'll prove your English", "english.how", L.ENGLISH_HOW, e.how)}${e.how === "selt" ? sel("Your test level", "english.level", L.CEFR.map(x => [x, x]), e.level) : ""}`;
   const pay = `<div class="grid2">${fld("Yearly salary £", "job.salary", "number", j.salary)}${String(j.soc || "") === "2312" ? sel("Pay-scale level", "job.scale", L.RATES_2312.map(([k, n, r]) => [k, n + " (" + L.money(r) + ")"]), j.scale) : fld(edu ? "Pay-scale going rate £" : "Going rate £", "job.goingRate", "number", j.goingRate)}</div>`;
   let body = "";
@@ -1951,6 +2112,7 @@ function detailsCard(st, v) {
     ${/^\d{4}$/.test(String(j.soc || "")) && !L.HIGHER_SKILLED.includes(String(j.soc)) ? tick("My code is listed as higher skilled", "job.socChecked", !!j.socChecked) : ""}
     ${eng}
     ${L.SUIT_Q.map(([k, q]) => sel(q, "answers." + k, yn, v.answers[k])).join("")}
+    ${idq}
     <div class="grid2">${tick("My partner is applying with me", "family.partner", !!f.partner)}${fld("Children applying with me", "family.kids", "number", f.kids)}</div>
     ${tick("I've applied", "sw.applied", !!v.sw.applied, true)}
     <div class="grid2">${fld("Skilled Worker visa starts (once granted)", "sw.start", "date", v.sw.start)}${fld("and ends", "sw.expires", "date", v.sw.expires)}</div>`;
@@ -1960,6 +2122,7 @@ function detailsCard(st, v) {
     ${edu ? tick("My occupation code is in Table 3 of Appendix Skilled Occupations (public service, RQF 6 or above)", "job.table3", !!j.table3) + `<button class="link" data-url="https://www.gov.uk/guidance/immigration-rules/immigration-rules-appendix-skilled-occupations">Check Table 3 on GOV.UK</button>` : ""}
     ${eng}
     ${L.SUIT_Q.map(([k, q]) => sel(q, "answers." + k, yn, v.answers[k])).join("")}
+    ${idq}
     <div class="grid2">${fld("Planning to apply on", "ilr.applyOn", "date", v.ilr.applyOn)}${fld("ILR granted on", "ilr.granted", "date", v.ilr.granted)}</div>`;
   else body = `<div class="grid2">${fld("ILR granted on", "ilr.granted", "date", v.ilr.granted)}${fld("Planning to apply on", "cit.applyOn", "date", v.cit.applyOn)}</div>
     ${sel("Any breach of immigration law in the last 5 years?", "answers.breach", yn, v.answers.breach)}
@@ -1967,7 +2130,11 @@ function detailsCard(st, v) {
     ${eng}
     ${tick("I've chosen 2 referees who've known me 3 years or more", "cit.referees", !!v.cit.referees)}
     ${tick("I've applied", "cit.applied", !!v.cit.applied, true)}`;
-  return `<details class="card" ${v.current.type || v.sw.start ? "" : "open"}><summary><b>Your details</b></summary><div class="sec" style="margin-top:10px">${body}</div><p class="hint">Kept encrypted on this phone, like your documents.</p></details>`;
+  const nFrom = Object.keys(v.from).length, [me] = L.people(S.ix);
+  const top = `${v.clash.map(x => `<div class="flag amber"><i></i><span><b>${esc(L.FACT_NAMES[x.path][0].toUpperCase() + L.FACT_NAMES[x.path].slice(1))}</b>: you typed ${esc(L.factValue(x.path, x.typed))}, your ${esc(x.title)} says ${esc(L.factValue(x.path, x.value))}. A caseworker goes by the document.<small><button class="link" data-usedoc="${esc(x.path)}">Use the document's</button></small></span></div>`).join("")}
+    ${nFrom ? `<p class="small muted">${nFrom} detail${nFrom === 1 ? "" : "s"} filled in from your documents, marked below. Change any that Claude misread: what you type is kept.</p>` : `<p class="small muted">Add your eVisa, certificate of sponsorship and English evidence: the details below fill in from them.</p>`}
+    ${me.name ? "" : `<div class="flag amber"><i></i><span>Add your name in Settings, so your partner's and children's papers aren't taken as yours.<small><button class="link" data-go="settings">Settings</button></small></span></div>`}`;
+  return `<details class="card" ${v.clash.length || !(v.current.type || v.sw.start) ? "open" : ""}><summary><b>Your details</b>${v.clash.length ? ` <span class="tag warn">${v.clash.length} to check</span>` : ""}</summary><div class="sec" style="margin-top:10px">${top}${body}</div><p class="hint">Kept encrypted on this phone, like your documents.</p></details>`;
 }
 function tripsCard(v) {
   const t = L.today(), trips = v.trips.slice().sort((a, b) => b.out.localeCompare(a.out));
@@ -2016,6 +2183,7 @@ function bindVisa(m) {
   $$("[data-stage]", m).forEach(b => b.onclick = () => { visaStage = b.dataset.stage; setV("stage", visaStage); });
   $$("[data-v]", m).forEach(el => el.onchange = () => { const p = el.dataset.v; let val = el.value.trim(); if (el.type === "number") val = L.num(val); if (el.type === "date" && val && !L.isDate(val)) val = ""; if (p === "job.soc") val = val.replace(/\D/g, "").slice(0, 4); setV(p, val); });
   $$("[data-vb]", m).forEach(el => el.onchange = () => setV(el.dataset.vb, el.checked ? (el.dataset.dated ? L.today() : true) : ""));
+  $$("[data-usedoc]", m).forEach(b => b.onclick = () => { setV(b.dataset.usedoc, ""); toast("Using what your document says"); });
   $$("[data-deltrip]", m).forEach(b => b.onclick = () => { const v = Object.assign({}, S.ix.visa || {}); v.trips = L.visa(S.ix).trips.filter(x => x.id !== b.dataset.deltrip); S.ix.visa = v; save(); render(); toast("Trip removed"); });
   const keep = (id, k) => { const el = $("#" + id, m); if (el) el.oninput = () => { trip[k] = el.value; }; };
   keep("tOut", "out"); keep("tBack", "back"); keep("tWhere", "where"); keep("tWhy", "why");
@@ -2044,6 +2212,8 @@ function reviewPrompt(stage, checks, sections, pics, on, docsText) {
     (v.family.partner || v.family.kids) && "Dependants applying: " + (v.family.partner ? "partner" : "") + (v.family.kids ? (v.family.partner ? " and " : "") + v.family.kids + " children" : ""),
     v.sw.start && "Skilled Worker permission from " + v.sw.start + (v.sw.expires ? " to " + v.sw.expires : ""), v.ilr.granted && "ILR granted " + v.ilr.granted,
     "Trips abroad logged: " + v.trips.length + "; most whole days abroad in any 12 months: " + w.days,
+    Object.keys(v.from).length && "Taken from the applicant's documents (not typed): " + Object.keys(v.from).map(p => L.FACT_NAMES[p] + " from the " + v.from[p].title).join("; "),
+    v.clash.length && "Where the applicant's typed details disagree with a document: " + v.clash.map(x => L.FACT_NAMES[x.path] + " typed " + L.factValue(x.path, x.typed) + ", the " + x.title + " says " + L.factValue(x.path, x.value)).join("; "),
     ...L.SUIT_Q.map(([k, q]) => v.answers[k] && q + " " + v.answers[k]), v.answers.breach && "Breach of immigration law in 5 years: " + v.answers.breach, v.answers.character && "Anything affecting good character: " + v.answers.character
   ].filter(Boolean);
   return `You are a senior caseworker at UK Visas and Immigration with decades of experience deciding these applications. Decide this one as you would at work, applying the Immigration Rules and Home Office caseworker guidance in force on ${t} (summarised below; the applicant's app checked them against GOV.UK and the Immigration Rules on ${L.VISA_CHECKED}), in order: validity, then suitability, then eligibility, then the evidence.
@@ -2200,7 +2370,7 @@ function deleteCopies(at) {
 
 /* =============================================================== actions */
 function bind(m) {
-  $$("[data-go]", m).forEach(b => b.onclick = () => go(b.dataset.go));
+  $$("[data-go]", m).forEach(b => b.onclick = () => { if (b.dataset.vstage) visaStage = b.dataset.vstage; go(b.dataset.go); });
   $$("[data-open]", m).forEach(b => b.onclick = () => {
     if (picking && view === "docs" && !openId && b.classList.contains("doc")) { const id = b.dataset.open; picked.has(id) ? picked.delete(id) : picked.add(id); render(); return; }
     openId = b.dataset.open; zoom = false; allPages = false; if (view !== "docs") go("docs"); else show("docs");
@@ -2343,16 +2513,25 @@ function newDoc(draft, g) {
   if (!Array.isArray(d.notes)) d.notes = [];
   return d;
 }
+/* When a document fills in or changes visa details, say so: every tab works from what the documents say. */
+const factsNow = () => { const v = S.ix ? L.visa(S.ix) : null; const o = {}; if (v) for (const p of Object.keys(v.from)) o[p] = String(v.from[p].value); return o; };
+function factsToast(before, title) {
+  if (!S.ix) return false;
+  const v = L.visa(S.ix), ch = Object.keys(v.from).filter(p => before[p] !== String(v.from[p].value));
+  if (!ch.length) return false;
+  toast((title ? "Saved: " + title + ". " : "") + "Your visa details now include its " + ch.map(p => L.FACT_NAMES[p]).join(", "), {label: "See", run: () => go("visa")});
+  return true;
+}
 function fileDraft() {
   const ix = S.ix, g = ix.pending[0];
   if (!g || !filing || !filing.draft) return;
-  const d = newDoc(formInto(filing.draft), g);
+  const d = newDoc(formInto(filing.draft), g), before = factsNow();
   ix.docs.push(d); ix.pending.shift(); filing = null; save(true);
-  toast("Saved: " + d.title);
+  if (!factsToast(before, d.title)) toast("Saved: " + d.title);
   if (ix.pending.length) render(); else { openId = d.id; zoom = false; allPages = false; go("docs"); }
 }
 async function readAll() {
-  const ix = S.ix;
+  const ix = S.ix, before = factsNow();
   let n = 0;
   busy = "read"; render();
   while (ix.pending.length && view === "new") {
@@ -2362,7 +2541,7 @@ async function readAll() {
     catch (e) { toast(claudeErr(e)); break; }
   }
   busy = ""; render();
-  if (n) toast(n + " filed. Check them in Documents.");
+  if (n && !factsToast(before, n + " filed")) toast(n + " filed. Check them in Documents.");
 }
 function editSheet(d, fromClaude) {
   editing = JSON.parse(JSON.stringify(d));
@@ -2383,8 +2562,8 @@ function bindSheetForm() {
 function saveEdit() {
   if (!editing) return;
   formInto(editing);
-  const i = S.ix.docs.findIndex(x => x.id === editing.id);
-  if (i >= 0) { S.ix.docs[i] = editing; save(true); toast("Saved"); }
+  const i = S.ix.docs.findIndex(x => x.id === editing.id), before = factsNow();
+  if (i >= 0) { S.ix.docs[i] = editing; save(true); if (!factsToast(before, "")) toast("Saved"); }
   editing = null; closeSheet(); render();
 }
 function shareDocs(docs, title, text) {

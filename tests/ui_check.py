@@ -258,6 +258,34 @@ def main():
                 check(pg2.locator("text=Safe Keeping lives on your phone").is_visible(), "browser without the app explains")
             check(pg.evaluate("window.__pwned") is None, "hostile text never ran (" + theme + ")")
             ctx.close()
+        # nothing typed in: the visa tab fills in from the documents, and an expired passport is fine while the visa is current
+        ctx = b.new_context(viewport={"width": 390, "height": 844})
+        pg = ctx.new_page(); pg.on("pageerror", lambda e: errors.append(str(e)))
+        hh = household()
+        hh["visa"] = {"answers": {"history": "no", "crime": "no", "nhs": "no"}}
+        for d in hh["docs"]:
+            if d["kind"] == "passport": d["expires"] = "2026-03-03"
+            if d["kind"] == "evisa": d["vz"] = {"type": "Dependant partner of a Health and Care Worker", "from": "2024-06-01", "to": "2027-08-01"}
+        hh["docs"].append(doc(900, kind="cos", title="Certificate of sponsorship", date="2026-12-01", vz={"soc": "2312", "salary": 27786, "sponsor": "Acme College", "jobTitle": "Lecturer"}))
+        fresh = MOCK.replace("%INDEX%", json.dumps(hh)).replace("%IMG%", IMG).replace("%HOST%", "x").replace("%LONGFID%", LONG_FID).replace("%SCANFID%", SCAN_FID).replace("%LONG%", LONG).replace("%SCAN%", SCAN)
+        pg.add_init_script(fresh); pg.goto(html + "#visa"); pg.wait_for_timeout(700)
+        pg.screenshot(path=str(SHOTS / "14-visa-from-docs.png"), full_page=True)
+        check(pg.locator("select[data-v='current.type']").input_value() == "dependant" and pg.locator("input[data-v='job.salary']").input_value() == "27786", "Your details fill in from the eVisa and CoS")
+        check(pg.locator("small.from", has_text="From your eVisa dependant").count() >= 2 and pg.locator("small.from", has_text="From your Certificate of sponsorship").count() >= 3, "each filled-in detail names its document")
+        check(pg.locator("text=don't need a new one").count() >= 1, "an expired passport with a current visa: identity reused, Go")
+        check(pg.locator("text=Passport (expired: identity reused)").count() == 1, "the bundle takes the expired passport")
+        pg.locator("summary", has_text="Your details").click(); pg.wait_for_timeout(200)
+        pg.locator("input[data-v='job.salary']").fill("26500"); pg.locator("input[data-v='job.salary']").dispatch_event("change"); pg.evaluate("document.activeElement.blur()"); pg.wait_for_timeout(300)
+        check(pg.locator("text=you typed £26,500, your Certificate of sponsorship says £27,786").count() >= 1, "a typed figure that disagrees with the CoS is flagged")
+        pg.locator("[data-usedoc='job.salary']").click(); pg.wait_for_timeout(300)
+        check(pg.locator("input[data-v='job.salary']").input_value() == "27786", "one tap goes back to the document's figure")
+        pg.goto(html + "#dates"); pg.wait_for_timeout(300)
+        check(pg.locator("text=Apply before your current visa ends on 1 Aug 2027").count() >= 1 or pg.locator("text=Apply for your Skilled Worker visa by").count() >= 1, "Dates picks up visa deadlines from the documents")
+        pg.goto(html + "#docs"); pg.wait_for_timeout(300)
+        pg.locator("button.doc", has_text="eVisa dependant").first.click(); pg.wait_for_timeout(400)
+        pg.screenshot(path=str(SHOTS / "15-doc-usage.png"), full_page=True)
+        check(pg.locator("text=Where it's used").count() == 1 and pg.locator("text=Mortgage pack: Right to live in the UK").count() == 1 and pg.locator("text=Fills in your visa details").count() == 1, "a document shows where it's used across the app")
+        ctx.close()
         # an app from before 1.3.0: no text from the phone and no pages past 20, so a long scan asks for the update
         ctx = b.new_context(viewport={"width": 390, "height": 844})
         pg = ctx.new_page(); pg.on("pageerror", lambda e: errors.append(str(e)))

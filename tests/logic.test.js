@@ -390,5 +390,62 @@ eq(L.pageText([]), "", "pageText of a blank page");
   ok(/NOT every page read/.test(L.reviewDocs([d], 50000)) && /typed in by the applicant/.test(L.reviewDocs([{title: "Letter", kind: "other", files: [{}]}], 50000)), "the review is told which documents weren't read in full");
 }
 
+
+// ---------- the tabs share what the documents say
+eq(["Dependant partner of a Health and Care Worker", "Skilled Worker", "Health and Care Worker", "Indefinite leave to remain", "Student", "Short-term student", "Visitor", "Partner of a Skilled Worker", "eVisa", ""].map(L.permKind),
+  ["dependant", "skilled", "hcw", "ilr", "student", "ststudent", "visit", "dependant", "", ""], "permKind reads the permission's own words, and doesn't guess");
+{
+  const mk = (o) => Object.assign({id: "x" + Math.random().toString(36).slice(2, 8), files: [{fid: "f", pages: 1}], notes: [], read: "claude"}, o);
+  const F = {docs: [
+    mk({kind: "evisa", title: "eVisa dependant", expires: "2027-08-01", vz: {type: "Dependant partner of a Health and Care Worker", from: "2024-06-01", to: "2027-08-01"}}),
+    mk({kind: "other", title: "UKVI account status", vz: {type: "Dependant partner", from: "2022-09-10", to: "2024-05-31"}}),
+    mk({kind: "cos", title: "Certificate of sponsorship", date: "2027-01-10", vz: {soc: "2312", salary: 27786, sponsor: "Acme College Ltd", jobTitle: "Lecturer"}}),
+    mk({kind: "qualification", title: "Ecctis statement of comparability", issuer: "Ecctis", vz: {level: "C1"}}),
+    mk({kind: "passport", title: "Passport", expires: "2026-03-03"}),
+    mk({kind: "passport", title: "Passport Ada", who: "kids", expires: "2030-01-01"})], visa: {}, settings: {people: [{id: "me", name: "Sam"}, {id: "p2", name: "Alex"}]}};
+  const v = L.visa(F);
+  eq([v.current.type, v.current.expires, v.current.since, v.job.cosDate, v.job.soc, v.job.salary, v.job.sponsor, v.job.title, v.english.how, v.english.level],
+    ["dependant", "2027-08-01", "2022-09-10", "2027-01-10", "2312", 27786, "Acme College Ltd", "Lecturer", "ecctis", "C1"], "visa details fill in from the eVisa, an older status page, the CoS and the Ecctis statement");
+  ok(v.from["current.type"].title === "eVisa dependant" && v.from["job.salary"].title === "Certificate of sponsorship", "each detail says which document it came from");
+  ok(L.is(F.docs[1], "permission") && L.is(F.docs[3], "english") && !L.is(F.docs[3], "permission"), "documents count for what they are, whatever shelf they're on");
+  F.visa = {job: {salary: 26500, sponsor: "ACME COLLEGE LIMITED"}, current: {type: "dependant"}};
+  const v2 = L.visa(F);
+  ok(v2.job.salary === 26500 && v2.clash.length === 1 && v2.clash[0].path === "job.salary" && v2.clash[0].value === 27786, "what you type wins; a disagreement with the CoS is flagged (and 'Ltd' vs 'LIMITED' isn't one)");
+  const sw = L.switchChecks(F, "2027-01-20"), m = sw.find(c => c.key === "match");
+  ok(m && m.status === "no" && /you typed £26,500/.test(m.why) && /says £27,786/.test(m.why), "the switch checks show the disagreement: " + (m && m.why));
+  F.visa = {answers: {history: "no", crime: "no", nhs: "no"}};
+  // identity: the passport expired, but he holds current permission and nothing has changed: identity is reused
+  let id = L.switchChecks(F, "2027-01-20").find(c => c.key === "passport");
+  ok(id.status === "go" && id.reuse && /don't need a new one/.test(id.why) && /ID Check app/.test(id.why), "expired passport, valid visa: Go, identity reused: " + id.why);
+  ok(id.srcs.length === 2 && /SW 1.2\(c\)/.test(id.rule) && /HC 1691/.test(id.rule), "the identity rule cites SW 1.2(c) and HC 1691");
+  const pb = L.bundle(F, "switch", "2027-01-20")[0].items[0];
+  ok(pb.state === "ok" && /identity reused/.test(pb.label), "the bundle takes the expired passport where identity is reused");
+  F.visa.answers.idchanged = "yes";
+  id = L.switchChecks(F, "2027-01-20").find(c => c.key === "passport");
+  ok(id.status === "no" && !id.miss && /a valid passport is expected/.test(id.why), "details changed since the last grant: a valid passport is expected");
+  delete F.visa.answers.idchanged;
+  F.visa.job = {applyOn: "2027-09-01"};
+  id = L.switchChecks(F, "2027-06-01").find(c => c.key === "passport");
+  ok(id.status === "no" && /ends 1 Aug 2027, before you apply/.test(id.why), "permission ending before the application: No: " + id.status + " " + id.why);
+  ok(/expired 3 Mar 2026, before you'd apply on 1 Sep 2027/.test(L.switchChecks(F, "2026-12-12").find(c => c.key === "passport").why), "applying months ahead: decided nearer the time");
+  ok(L.switchChecks(F, "2027-01-20").find(c => c.key === "passport").why !== "", "still answers");
+  F.docs.find(d => d.title === "Passport").expires = "2031-01-01";
+  ok(L.switchChecks(F, "2027-01-20").find(c => c.key === "passport").why === "Passport valid until 1 Jan 2031", "an in-date passport");
+  ok(L.visa(F).current.type === "dependant" && L.whoOf(F.docs[5]) === "kids", "the children's passports aren't taken as yours");
+  eq(L.whoGuess("Ada", F, "passport"), "kids", "a child's name on a passport files it under the children");
+  eq(L.whoGuess("Ada", F, "statement"), "me", "but not on a bank statement");
+  eq(L.whoGuess("Alex", F, "passport"), "p2", "your partner's");
+  // where each document is used
+  const u = L.usage(F, F.docs[0].id, "2027-01-20");
+  ok(u.some(x => x.tab === "pack" && /Right to live in the UK/.test(x.text)) && u.some(x => /Skilled Worker switch bundle: Current permission/.test(x.text)) && u.some(x => /Fills in your visa details: current visa \(Partner or child/.test(x.text)),
+    "a document lists where it's used: " + u.map(x => x.text).join(" | "));
+  ok(!u.some(x => /Citizenship bundle/.test(x.text)), "a dependant eVisa isn't offered as proof of settlement");
+  const rt = L.pack(F, "2027-01-20").find(i => i.key === "me:status");
+  ok(rt && rt.status === "ok" && /until 1 Aug 2027 \(6 months left\)/.test(rt.detail), "the mortgage pack shows your right to live in the UK from the eVisa: " + (rt && rt.detail));
+  F.docs.push(mk({kind: "evisa", title: "eVisa ILR", vz: {type: "Indefinite leave to remain", from: "2032-03-20"}}));
+  ok(!L.pack(F, "2033-01-20").some(i => i.key === "me:status") && L.visa(F).ilr.granted === "2032-03-20", "settled: no visa item in the pack, and ILR's date fills in");
+  ok(L.sameVal("2312", 2312) && L.sameVal("£27,786", 27786) && !L.sameVal(26500, 27786) && L.sameVal("Acme College Ltd", "acme college") && !L.sameVal("2027-01-10", "2027-01-11"), "sameVal");
+}
+
 console.log(`logic: ${pass} passed, ${fail} failed`);
 if (fail) process.exit(1);
