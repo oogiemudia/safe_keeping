@@ -273,7 +273,7 @@ ol.qs{margin:4px 0;padding-left:20px;display:flex;flex-direction:column;gap:4px;
 /* =============================================================== LOGIC-START
    Pure functions, no page access: tested in Node by tests/logic.test.js. */
 const L = {};
-L.PAGE_VERSION = "1.5.0+2026-12-12";
+L.PAGE_VERSION = "1.6.0+2026-12-12";
 
 /* ---------- dates: plain YYYY-MM-DD strings, read at local noon so clocks and time zones never shift a day */
 L.iso = d => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
@@ -1381,6 +1381,7 @@ L.b64d = t => { const bin = atob(t), u = new Uint8Array(bin.length); for (let i 
 L.DROP_PART = 256 * 1024;                     // base64 characters per stored part
 L.DROP_MAX = 20 * 1024 * 1024;                // biggest file the PC sends
 L.DROP_TYPES = /^(application\/pdf|image\/(jpeg|png|webp))$/;
+L.PEER_PART = 128 * 1024;                     // ciphertext bytes per piece when another app on the phone hands a sealed document over
 const EC = {name: "ECDH", namedCurve: "P-256"}, enc8 = t => new TextEncoder().encode(t);
 const dropAes = async (priv, pub, salt) => {
   const bits = await crypto.subtle.deriveBits({name: "ECDH", public: pub}, priv, 256);
@@ -1407,8 +1408,75 @@ L.dropOpen = async (privJwk, item, ct) => {
   const key = await dropAes(priv, eph, L.b64d(item.salt)), aad = x => enc8(item.key + ":" + item.id + x);
   const meta = JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name: "AES-GCM", iv: L.b64d(item.miv), additionalData: aad(":meta")}, key, L.b64d(item.meta))));
   const bytes = new Uint8Array(await crypto.subtle.decrypt({name: "AES-GCM", iv: L.b64d(item.iv), additionalData: aad("")}, key, ct));
-  return {meta: {name: String(meta.name || "From your PC").slice(0, 120), type: L.DROP_TYPES.test(meta.type) ? meta.type : ""}, bytes};
+  const from = ["foreverhome", "goldennest"].includes(meta.from) ? meta.from : "";
+  return {meta: {name: String(meta.name || (from ? "Document" : "From your PC")).slice(0, 120), type: L.DROP_TYPES.test(meta.type) ? meta.type : "", from, check: from ? L.peerCheck(meta.check, from) : null}, bytes};
 };
+/* what another app said about a document it sealed for Safe Keeping: kept as plain text, never run */
+L.PEER_NAMES = {foreverhome: "Forever Home", goldennest: "Golden Nest"};
+L.peerFacts = x => {
+  if (!x || typeof x !== "object") return null;
+  const s = (v, n) => String(v == null ? "" : v).slice(0, n), dt = v => (L.isDate(v) ? v : ""), n = v => (typeof v === "number" && isFinite(v) ? Math.round(v * 100) / 100 : null);
+  const out = {kind: L.KINDS[x.kind] ? x.kind : "other", date: dt(x.date), from: dt(x.from), to: dt(x.to), expires: dt(x.expires)};
+  if (x.pay && typeof x.pay === "object") out.pay = {payDate: dt(x.pay.payDate), net: n(x.pay.net), gross: n(x.pay.gross), employer: s(x.pay.employer, 80)};
+  if (x.acct && typeof x.acct === "object") out.acct = {bank: s(x.acct.bank, 60), type: s(x.acct.type, 16), last4: s(x.acct.last4, 4).replace(/\D/g, ""), opening: n(x.acct.opening), closing: n(x.acct.closing)};
+  return out;
+};
+L.peerCheck = (c, from) => {
+  c = c && typeof c === "object" ? c : {};
+  return {by: from, ok: c.ok === true ? true : c.ok === false ? false : null, title: String(c.title || "").slice(0, 160),
+    why: (Array.isArray(c.why) ? c.why : []).slice(0, 8).map(x => String(x).slice(0, 240)), sha: /^[0-9a-f]{64}$/.test(c.sha || "") ? c.sha : "",
+    at: Number(c.at) || Date.now(), facts: L.peerFacts(c.facts)};
+};
+/* Safe Keeping's own check of a document: read, sorted, the key facts there, and in date */
+L.ownCheck = (d, today) => {
+  const k = L.kind(d.kind);
+  if (!d.kind || d.kind === "other") return {ok: null, why: ["Not sorted into a type yet"]};
+  if (k.exp && L.isDate(d.expires) && d.expires < today) return {ok: false, why: ["Ran out on " + L.fmt(d.expires)]};
+  if (d.kind === "payslip" && !(d.pay && L.isDate(d.pay.payDate) && d.pay.net > 0)) return {ok: false, why: ["The pay date or net pay wasn't read: check the reading"]};
+  if (["statement", "savings", "credit"].includes(d.kind) && !(d.acct && d.acct.closing != null && (L.isDate(d.to) || L.isDate(d.date)))) return {ok: false, why: ["The period or closing balance wasn't read: check the reading"]};
+  return {ok: true, why: [k.exp && !L.isDate(d.expires) ? "Read and sorted (no expiry date on file)" : "Read, sorted and in date"]};
+};
+/* do two readings of the same document agree on the facts that matter? */
+L.readingsDiffer = (a, b) => {
+  const out = [], gbp = v => "£" + Number(v).toFixed(2);
+  if (!a || !b) return out;
+  if (a.kind && b.kind && a.kind !== "other" && b.kind !== "other" && a.kind !== b.kind) out.push("type: " + L.kind(a.kind).name + " vs " + L.kind(b.kind).name);
+  for (const k of ["date", "from", "to", "expires"]) if (a[k] && b[k] && a[k] !== b[k]) out.push(k + ": " + L.fmt(a[k]) + " vs " + L.fmt(b[k]));
+  if (a.pay && b.pay) {
+    if (a.pay.net != null && b.pay.net != null && Math.abs(a.pay.net - b.pay.net) > 0.5) out.push("net pay: " + gbp(a.pay.net) + " vs " + gbp(b.pay.net));
+    if (a.pay.payDate && b.pay.payDate && a.pay.payDate !== b.pay.payDate) out.push("pay date: " + L.fmt(a.pay.payDate) + " vs " + L.fmt(b.pay.payDate));
+  }
+  if (a.acct && b.acct && a.acct.closing != null && b.acct.closing != null && Math.abs(a.acct.closing - b.acct.closing) > 0.5) out.push("closing balance: " + gbp(a.acct.closing) + " vs " + gbp(b.acct.closing));
+  return out;
+};
+/* every check on one document: Safe Keeping's own, the app that sent it, both readings compared, and each linked app's check */
+L.docChecks = (ix, d, today) => {
+  const out = [], own = L.ownCheck(d, today);
+  out.push({by: "Safe Keeping", ok: own.ok, why: own.why});
+  const pu = d.peerUpload;
+  if (pu && pu.by) {
+    out.push({by: (L.PEER_NAMES[pu.by] || "Another app") + " (when it was sent)", ok: pu.ok, why: [pu.title].concat(pu.why || []).filter(Boolean).slice(0, 6)});
+    const diff = L.readingsDiffer(pu.facts, L.peerFacts(Object.assign({}, d, {pay: d.pay, acct: d.acct})));
+    if (pu.facts) out.push({by: "Both readings", ok: diff.length ? false : true, why: diff.length ? ["Safe Keeping and " + (L.PEER_NAMES[pu.by] || "the other app") + " read it differently: " + diff.join("; ")] : ["Safe Keeping and " + (L.PEER_NAMES[pu.by] || "the other app") + " read the same facts"]});
+  }
+  for (const [id, , name] of L.PEERS) {
+    const p = (ix.peers || {})[id], cs = p && p.data && Array.isArray(p.data.checks) ? p.data.checks : [];
+    const c = cs.find(x => x && x.ref === d.id);
+    if (c) out.push({by: name, ok: c.ok === true ? true : c.ok === false ? false : null, why: [String(c.title || "")].concat(Array.isArray(c.why) ? c.why.map(String) : []).filter(Boolean).slice(0, 6).map(x => x.slice(0, 240))});
+  }
+  return out;
+};
+L.checkSum = cs => {
+  const yes = cs.filter(c => c.ok === true).length, no = cs.filter(c => c.ok === false).length;
+  return no ? {level: "red", label: no === 1 ? "1 check says no" : no + " checks say no"} : yes >= 2 ? {level: "green", label: "Double-checked (" + yes + ")"} : yes ? {level: "amber", label: "Checked once"} : {level: "amber", label: "Not checked yet"};
+};
+/* the facts another app needs to give a document its own, second check (money and home-buying documents only; never visa papers) */
+L.VERIFY_KINDS = ["payslip", "p60", "statement", "savings", "credit", "passport", "licence", "idother", "address", "aip", "counciltax", "creditreport"];
+L.verifyList = (ix, today) => (ix.docs || []).filter(d => L.VERIFY_KINDS.includes(d.kind))
+  .sort((a, b) => ((b.pay && b.pay.payDate) || b.to || b.date || "").localeCompare((a.pay && a.pay.payDate) || a.to || a.date || "")).slice(0, 30)
+  .map(d => ({ref: d.id, kind: d.kind, title: d.title || L.kind(d.kind).name, issuer: d.issuer || "", person: d.person || "", date: d.date || "", from: d.from || "", to: d.to || "", expires: d.expires || "",
+    pay: d.pay ? {employer: d.pay.employer || "", freq: d.pay.freq || "", payDate: d.pay.payDate || "", gross: d.pay.gross == null ? null : d.pay.gross, net: d.pay.net == null ? null : d.pay.net} : null,
+    acct: d.acct ? {bank: d.acct.bank || "", type: d.acct.type || "", last4: d.acct.last4 || "", opening: d.acct.opening == null ? null : d.acct.opening, closing: d.acct.closing == null ? null : d.acct.closing} : null}));
 
 /* ---------- the family's apps on this phone: what Safe Keeping holds for them, and what they say they need.
    Forever Home (home buying), Golden Nest (budget) and DG20 Care (the car) each publish a short summary that Safe Keeping
@@ -1419,7 +1487,9 @@ L.linkOut = (ix, today) => {
   const docs = ix.docs || [], items = L.pack(ix, today), sc = L.score(items), latest = f => docs.filter(f).sort((a, b) => (L.permEnd(b) || b.expires || b.date || "").localeCompare(L.permEnd(a) || a.expires || a.date || ""))[0];
   const v = L.visa(ix), perm = latest(d => L.is(d, "permission") && L.whoOf(d) === "me"), settled = L.isDate(v.ilr.granted);
   const mot = latest(d => d.kind === "mot"), ins = latest(L.isCarInsurance), slip = latest(d => d.kind === "payslip" && d.pay), st = latest(d => d.kind === "statement");
-  return {kind: "safe-keeping", v: 2, page: L.PAGE_VERSION, docs: docs.length,
+  return {kind: "safe-keeping", v: 3, page: L.PAGE_VERSION, docs: docs.length,
+    inbox: ix.drop && ix.drop.id && ix.drop.pub ? {id: ix.drop.id, pub: {kty: ix.drop.pub.kty, crv: ix.drop.pub.crv, x: ix.drop.pub.x, y: ix.drop.pub.y}} : null,
+    verify: L.verifyList(ix, today),
     pack: {ready: sc.ready, total: sc.total, missing: items.filter(i => !i.optional && !L.ready(i)).map(i => i.title), applyFrom: (ix.settings || {}).applyFrom || ""},
     reside: settled ? {settled: true} : perm && L.permEnd(perm) ? {until: L.permEnd(perm), monthsLeft: L.monthsBetween(today, L.permEnd(perm))} : null,
     car: {v5c: docs.some(d => d.kind === "v5c"), finance: docs.some(d => d.kind === "carfinance"), mot: mot && mot.expires ? mot.expires : "", insurance: ins && ins.expires ? ins.expires : "",
@@ -1470,6 +1540,12 @@ L.peerView = (ix, today) => {
       }
       if (!docs.some(x => x.kind === "v5c")) L1("amber", "Add the V5C logbook for " + car + ".");
       if (L.isDate(dt.tax)) L1("info", "Road tax due " + L.fmt(dt.tax) + " (DG20 Care).");
+    }
+    // its second check of documents filed here
+    if (d && Array.isArray(d.checks)) {
+      const mine = d.checks.filter(c => c && docs.some(x => x.id === c.ref)), no = mine.filter(c => c.ok === false), yes = mine.filter(c => c.ok === true);
+      for (const c of no.slice(0, 4)) { const doc = docs.find(x => x.id === c.ref); L1("red", name + " doesn't agree with " + (doc.title || L.kind(doc.kind).name) + ": " + [c.title].concat(Array.isArray(c.why) ? c.why : []).filter(Boolean).slice(0, 2).join(". "), {t: "open", val: doc.id}); }
+      if (yes.length) L1("green", name + " checked " + yes.length + " document" + (yes.length === 1 ? "" : "s") + " against its own records and agrees.");
     }
     out.push({id, pkg, name, state, at: p.at || 0, lines, jobs});
   }
@@ -1540,7 +1616,7 @@ function load() {
   else { try { S.ix = fill(raw ? JSON.parse(raw) : null); } catch (e) { S.ix = fill(null); S.note = "The list of documents couldn't be read. Restore a backup in Settings."; } }
   S.loaded = true;
   findOrphans();
-  render(); syncReminders(); linkPush(); offlineCopy(); dropSetup(); linkRead(true);
+  render(); syncReminders(); linkPush(); offlineCopy(); dropSetup(); linkRead(true); peerDrops();
 }
 let saveT;
 function save(now) {
@@ -1602,7 +1678,7 @@ function peersCard(full) {
   const words = {linked: "", missing: "Not on this phone", old: "Update it to link", off: "Not linked yet", unknown: "Not checked yet"};
   return `<div class="card"><div class="row between"><h3>Your other apps</h3>${S.mode === "app" ? `<button class="link" data-act="linkread">Check again</button>` : ""}</div>
     ${pv.map(p => `<div class="sec" style="gap:4px"><div class="row between"><b>${esc(p.name)}</b><span class="tag ${p.state === "linked" ? "ok" : "info"}">${p.state === "linked" ? "Linked" : esc(words[p.state])}</span></div>
-      ${p.lines.length ? p.lines.map(l => `<div class="flag ${l.level === "info" ? "" : esc(l.level)}"><i></i><span>${esc(l.text)}${l.act && l.act.t === "applyFrom" ? `<small><button class="link" data-applyfrom="${esc(l.act.val)}">Use it</button></small>` : ""}</span></div>`).join("")
+      ${p.lines.length ? p.lines.map(l => `<div class="flag ${l.level === "info" ? "" : esc(l.level)}"><i></i><span>${esc(l.text)}${l.act && l.act.t === "applyFrom" ? `<small><button class="link" data-applyfrom="${esc(l.act.val)}">Use it</button></small>` : ""}${l.act && l.act.t === "open" ? `<small><button class="link" data-open="${esc(l.act.val)}">See it</button></small>` : ""}</span></div>`).join("")
         : `<p class="small muted">${p.state === "linked" ? "Nothing it needs from here right now." : p.state === "old" ? "Its next update lets it share what it has and needs." : "Once it's installed and updated, it shares what it has and needs."}</p>`}</div>`).join("")}
     <p class="hint">The apps share short summaries on this phone (who's linked is checked by each app's signing key). Documents never leave Safe Keeping this way.</p></div>`;
 }
@@ -1705,6 +1781,71 @@ async function pdfTexts(f, onPage, signal) {
 
 /* =============================================================== the drop box: PC → phone */
 let DB = null, dbTried = false, dropWatch = null, collecting = false, dropNote = "";
+/* ---------- documents Forever Home or Golden Nest checked and sealed for Safe Keeping (phone app 1.5.0 and later).
+   Each app keeps only ciphertext (sealed with this phone's key, the same as the PC drop box) until Safe Keeping collects
+   it here; Safe Keeping opens it, keeps it in the vault, and files it with that app's check attached. */
+const PEERIN = new Map();
+let peerCollecting = false;
+const canPeerIn = () => HAS_APP && typeof window.SafeApp.linkDrop === "function" && typeof window.SafeApp.inEndFrom === "function";
+async function peerDrops() {
+  if (peerCollecting || S.mode !== "app" || !S.ix || !S.ix.drop || S.locked || !canPeerIn()) return;
+  peerCollecting = true;
+  const got = {}, bad = [];
+  try {
+    for (const [id, pkg, name] of L.PEERS) {
+      if (!L.PEER_NAMES[id]) continue;
+      const p = (S.ix.peers || {})[id];
+      if (!p || !p.ok) continue;
+      let list = [];
+      try { list = JSON.parse(bridge("linkDrop", pkg, "drops", null) || "[]"); } catch (e) { list = []; }
+      for (const x of (Array.isArray(list) ? list : []).slice(0, 10)) {
+        if (!S.ix || S.locked) break;
+        if (!x || !/^[0-9a-f]{24}$/.test(x.id || "")) continue;
+        try {
+          if (x.key !== S.ix.drop.id) throw {old: true};
+          const size = Number(x.size) || 0, parts = Math.ceil(size / L.PEER_PART);
+          if (!size || size > L.DROP_MAX + 64 || parts > 200) throw {};
+          const ct = new Uint8Array(size);
+          let off = 0;
+          for (let i = 0; i < parts; i++) {
+            const b64 = bridge("linkDrop", pkg, "dropPart", x.id + ":" + i);
+            if (typeof b64 !== "string") throw {missing: true};
+            const u = L.b64d(b64);
+            if (off + u.length > size) throw {};
+            ct.set(u, off); off += u.length;
+          }
+          if (off !== size) throw {};
+          const {meta, bytes} = await L.dropOpen(S.ix.drop.priv, x, ct);
+          if (meta.from !== id) throw {};                                  // sealed by a different app than the one handing it over
+          if (meta.check && meta.check.sha) {
+            const sha = L.hex(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
+            if (sha !== meta.check.sha) throw {};                          // not the file that app checked
+          }
+          const h = bridge("inBegin");
+          if (!h) throw {};
+          for (let o = 0; o < bytes.length; o += 512 * 1024) if (!bridge("inPart", h, L.b64e(bytes.subarray(o, o + 512 * 1024)))) throw {};
+          if (meta.check) PEERIN.set(x.id, meta.check);
+          if (!bridge("inEndFrom", h, meta.name, meta.type, id, x.id)) { PEERIN.delete(x.id); throw {}; }
+          got[name] = (got[name] || 0) + 1;
+        } catch (e) {
+          if (e && e.missing) continue;   // try again next time
+          bad.push(name);
+        }
+        bridge("linkDrop", pkg, "dropDone", x.id);
+      }
+    }
+  } finally { peerCollecting = false; }
+  for (const [name, n] of Object.entries(got)) toast(n + " document" + (n === 1 ? "" : "s") + " from " + name + " arrived, already checked there. File " + (n === 1 ? "it" : "them") + " to check " + (n === 1 ? "it" : "them") + " again here.");
+  if (bad.length) toast(bad.length + " document" + (bad.length === 1 ? "" : "s") + " from " + bad[0] + " couldn't be opened (sealed for an older key, changed, or damaged), so " + (bad.length === 1 ? "it was" : "they were") + " removed. Send again.");
+}
+function checksCard(d) {
+  if (!S.ix) return "";
+  const cs = L.docChecks(S.ix, d, L.today()), sum = L.checkSum(cs);
+  const ico = c => c.ok === true ? "✓" : c.ok === false ? "✗" : "–";
+  return `<div class="card"><div class="row between"><h3>Checked by</h3><span class="tag ${sum.level === "green" ? "ok" : sum.level === "red" ? "bad" : "info"}">${esc(sum.label)}</span></div>
+    ${cs.map(c => `<div class="flag ${c.ok === true ? "green" : c.ok === false ? "red" : "amber"}"><i></i><span><b>${ico(c)} ${esc(c.by)}</b>${c.why.length ? ": " + esc(c.why.join(". ")) : ""}</span></div>`).join("")}
+    <p class="hint">Money and home-buying documents are checked again by Golden Nest and Forever Home against their own records, when they're linked on this phone.</p></div>`;
+}
 const dropUi = {msg: "", waiting: null, names: {}};
 async function getDb() {
   if (DB || dbTried) return DB;
@@ -2103,7 +2244,7 @@ function docRow(d) {
   const red = (d.notes || []).some(n => n.level === "red");
   const on = picking && view === "docs" && picked.has(d.id);
   return `<button class="doc${on ? " picked" : ""}" type="button" data-open="${esc(d.id)}" ${picking && view === "docs" ? `aria-pressed="${on}"` : ""}><span class="tile ${esc(c)}"><svg class="ic"><use href="#${on ? "i-check" : catIcon(c)}"/></svg></span>
-    <span><b>${esc(d.title)}</b><span class="meta">${when ? `<span>${esc(when)}</span>` : ""}${d.who && d.who !== "me" ? `<span>· ${esc(L.whoName(d.who, S.ix))}</span>` : ""}${exp}${red ? `<span class="tag bad">Lender worry</span>` : ""}${d.lang === "other" && !d.translated ? `<span class="tag warn">Needs translation</span>` : ""}</span></span>
+    <span><b>${esc(d.title)}</b><span class="meta">${when ? `<span>${esc(when)}</span>` : ""}${d.who && d.who !== "me" ? `<span>· ${esc(L.whoName(d.who, S.ix))}</span>` : ""}${exp}${(() => { const c = L.checkSum(L.docChecks(S.ix, d, t)); return c.level === "red" ? `<span class="tag bad">Checks disagree</span>` : c.level === "green" ? `<span class="tag ok">Double-checked</span>` : ""; })()}${red ? `<span class="tag bad">Lender worry</span>` : ""}${d.lang === "other" && !d.translated ? `<span class="tag warn">Needs translation</span>` : ""}</span></span>
     <span class="muted small num">${d.files.length > 1 ? d.files.length + " files" : ""}</span></button>`;
 }
 function ring(sc) {
@@ -2222,6 +2363,7 @@ function vDoc() {
       ${pagesTotal > 1 && !allPages ? `<button class="btn quiet" data-act="allpages">${pagesTotal > step ? "Show pages 1–" + step + " of " + pagesTotal : "Show all " + pagesTotal + " pages"}</button>` : ""}
       ${more ? `<div class="row">${from > 0 ? `<button class="btn small quiet" data-act="pgprev">Pages ${Math.max(1, from - step + 1)}–${from}</button>` : ""}<span class="grow"></span>${upTo < pagesTotal ? `<button class="btn small" data-act="pgnext">Pages ${upTo + 1}–${Math.min(pagesTotal, upTo + step)}</button>` : ""}</div>` : ""}
       <div class="row"><button class="btn small" data-act="opendoc"><svg class="ic"><use href="#i-open"/></svg>Open in another app</button><button class="btn small" data-act="savedoc"><svg class="ic"><use href="#i-down"/></svg>Save a copy</button></div></div>
+    ${checksCard(d)}
     <div class="card"><label class="f">Your notes<textarea id="memo" placeholder="Anything to remember about it">${esc(d.memo || "")}</textarea></label></div>
     <div class="row"><button class="btn danger" data-act="deldoc"><svg class="ic"><use href="#i-trash"/></svg>Delete</button></div>
     <p class="hint">Added ${d.added ? esc(new Date(d.added).toLocaleDateString("en-GB", {day: "numeric", month: "short", year: "numeric"})) : ""}${d.read === "claude" ? " · read by Claude" : ""} · kept encrypted on this phone.</p>
@@ -2906,6 +3048,7 @@ async function act(a, el) {
 function newDoc(draft, g) {
   const d = Object.assign({}, draft, {id: uid(), files: g.files.map(f => ({fid: f.fid, mime: f.mime, name: f.name, pages: f.pages || 1, size: f.size || 0})), added: Date.now()});
   if (!Array.isArray(d.notes)) d.notes = [];
+  if (g.peer && g.peer.by) d.peerUpload = g.peer;   // checked by the app that sent it (Forever Home or Golden Nest)
   return d;
 }
 /* When a document fills in or changes visa details, say so: every tab works from what the documents say. */
@@ -3037,6 +3180,8 @@ function incoming(ev) {
     ix.pending[0].files.push(...imgs); filing.more = false; IMG.clear();
   } else if (imgs.length) ix.pending.push({gid: uid(), files: imgs, at: Date.now()});
   for (const f of others) ix.pending.push({gid: uid(), files: [f], at: Date.now()});
+  const peer = ev.tag && PEERIN.get(ev.tag);
+  if (peer) { PEERIN.delete(ev.tag); const g = ix.pending[ix.pending.length - 1]; if (g) g.peer = peer; }
   save(true);
   if (view === "new") render(); else go("new");
   if (ev.skipped) toast(ev.skipped);
@@ -3071,7 +3216,7 @@ function handleNative(ev) {
     else bridge("finish");
   }
   else if (ev.t === "resume" || ev.t === "notify") {
-    collectDrops(); linkRead();
+    collectDrops(); linkRead(); peerDrops();
     try { upd = JSON.parse(bridge("updateState") || "null"); } catch (e) {}
     S.lock = jget("lockState") || S.lock;
     if (S.lock && S.lock.locked && !S.locked) handleNative({t: "locked"});

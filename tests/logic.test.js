@@ -483,7 +483,7 @@ eq(["Dependant partner of a Health and Care Worker", "Skilled Worker", "Health a
     mk({kind: "evisa", title: "eVisa", expires: "2027-08-01", vz: {type: "Dependant partner", to: "2027-08-01"}}), mk({kind: "insurance", title: "Home contents", about: "home contents", expires: "2027-05-01"})],
     settings: {people: [{id: "me", name: "Sam", mortgage: true}]}, visa: {}, jobs: [], done: {}, mute: {}, pending: []};
   const o = L.linkOut(P, "2026-12-12");
-  ok(o.kind === "safe-keeping" && o.v === 2 && o.car.mot === "2027-03-02" && o.car.insurance === "2027-01-31" && !o.car.v5c && o.reside.until === "2027-08-01" && o.reside.monthsLeft === 7, "the summary says what's held: car papers, right to reside");
+  ok(o.kind === "safe-keeping" && o.v === 3 && o.car.mot === "2027-03-02" && o.car.insurance === "2027-01-31" && !o.car.v5c && o.reside.until === "2027-08-01" && o.reside.monthsLeft === 7, "the summary says what's held: car papers, right to reside");
   ok(o.renewals.some(r => r.title === "Home contents") && !o.renewals.some(r => r.kind === "evisa") && !JSON.stringify(o).includes("vz"), "renewals listed; no document contents or visa readings shared");
   P.peers = {dg20care: {ok: true, at: 1, data: {kind: "dg20-care", car: "Corolla", dates: {mot: "2027-03-02", insurance: "2027-02-14", tax: "2027-04-01"}}},
     foreverhome: {ok: true, at: 1, data: {kind: "forever-home", journey: {done: 4, total: 9, next: "Mortgage in principle"}, needs: {packBy: "2027-01-20", stage: "agreement in principle"}}},
@@ -495,6 +495,28 @@ eq(["Dependant partner of a Health and Care Worker", "Skilled Worker", "Health a
   ok(fh.lines.some(l => /mortgage pack by 20 Jan 2027/.test(l.text) && l.level !== "green") && fh.lines.some(l => l.act && l.act.val === "2027-01"), "Forever Home's deadline is checked against the pack, with an offer to set the month");
   ok(gn.state === "old" && !gn.lines.length, "an app not yet updated says so");
   ok(L.allJobs(P, "2026-12-12").some(j => j.key.startsWith("peer:fh:pack:")) && L.allJobs(P, "2026-12-12").some(j => j.key.startsWith("peer:dg:ins:")), "the linked apps' needs reach the Dates list");
+  // second checks: what's shared for them, each check on a document, and disagreements surfaced
+  const slip = mk({kind: "payslip", title: "Payslip Nov", date: "2026-11-28", pay: {employer: "Acme Ltd", freq: "monthly", payDate: "2026-11-28", gross: 2500, net: 2010.5, taxCode: "1257L"}});
+  const stm = mk({kind: "statement", title: "Northern Bank Nov", from: "2026-11-01", to: "2026-11-30", acct: {bank: "Northern Bank", type: "current", last4: "1234", opening: 100, closing: 812.34, salary: []}});
+  const ev = mk({kind: "evisa", title: "eVisa 2", expires: "2028-01-01"});
+  P.docs.push(slip, stm, ev); P.drop = {id: "a".repeat(24), pub: {kty: "EC", crv: "P-256", x: "X", y: "Y"}, priv: {d: "secret"}};
+  const o3 = L.linkOut(P, "2026-12-12");
+  ok(o3.inbox && o3.inbox.id === "a".repeat(24) && !o3.inbox.pub.d && !JSON.stringify(o3).includes("secret"), "Safe Keeping shares its public key only, never the private one");
+  ok(o3.verify.some(v => v.ref === slip.id && v.pay.net === 2010.5) && o3.verify.some(v => v.ref === stm.id && v.acct.closing === 812.34) && !o3.verify.some(v => v.kind === "evisa" || v.kind === "mot"), "money and ID facts are listed for a second check; visa papers never");
+  ok(!JSON.stringify(o3.verify).includes("1257L"), "only the facts the checks need (no tax code)");
+  ok(L.ownCheck(slip, "2026-12-12").ok === true && L.ownCheck(mk({kind: "passport", expires: "2026-01-01"}), "2026-12-12").ok === false && L.ownCheck(mk({kind: "payslip", pay: {}}), "2026-12-12").ok === false, "Safe Keeping's own check: read, the facts there, in date");
+  P.peers.goldennest = {ok: true, at: 1, data: {kind: "golden-nest", checks: [{ref: slip.id, ok: true, title: "Matches the pay recorded on 28 Nov 2026", why: []}, {ref: stm.id, ok: false, title: "Closing balance £812.34; Golden Nest has £700.00 for that day", why: ["£112.34 apart"]}, {ref: "gone", ok: false, title: "x"}]}};
+  const cs = L.docChecks(P, slip, "2026-12-12");
+  ok(cs.length === 2 && cs[1].by === "Golden Nest" && cs[1].ok === true && L.checkSum(cs).level === "green", "a payslip checked by Safe Keeping and Golden Nest is double-checked");
+  ok(L.checkSum(L.docChecks(P, stm, "2026-12-12")).level === "red", "a statement Golden Nest disagrees with is flagged");
+  const gv = L.peerView(P, "2026-12-12").find(p => p.id === "goldennest");
+  ok(gv.lines.some(l => l.level === "red" && /doesn't agree with Northern Bank Nov: Closing balance £812.34/.test(l.text) && l.act.t === "open" && l.act.val === stm.id) && gv.lines.some(l => l.level === "green" && /checked 1 document/.test(l.text)) && !gv.lines.some(l => /\bx\b/.test(l.text)), "Golden Nest's disagreement shows on Home, with a link to the document");
+  // the sending app's check, and both readings compared
+  const sent = Object.assign({}, slip, {id: "s1", peerUpload: L.peerCheck({ok: true, title: "Matches the pay recorded", why: [], sha: "f".repeat(64), facts: {kind: "payslip", date: "2026-11-28", pay: {payDate: "2026-11-28", net: 2100.5}}, at: 5}, "goldennest")});
+  const cs2 = L.docChecks(P, sent, "2026-12-12");
+  ok(cs2.some(c => /Golden Nest \(when it was sent\)/.test(c.by) && c.ok === true) && cs2.some(c => c.by === "Both readings" && c.ok === false && /net pay: £2100.50 vs £2010.50/.test(c.why[0])), "the two readings are compared: a different net pay is caught");
+  const bad = L.peerCheck({ok: "yes", title: "<img src=x onerror=alert(1)>".repeat(20), why: ["a".repeat(500)], sha: "nothex", facts: {kind: "evil", pay: {net: "1"}}}, "goldennest");
+  ok(bad.ok === null && bad.title.length === 160 && bad.why[0].length === 240 && bad.sha === "" && bad.facts.kind === "other" && bad.facts.pay.net === null, "another app's check is trimmed and typed; it can't claim a pass with a wrong value");
 }
 
 // ---------- the drop box: end-to-end encryption from the PC to the phone
@@ -514,6 +536,15 @@ const dropTests = (async () => {
   eq(refused, 3, "another key, a changed byte or a changed id is refused");
   const odd = await L.dropSeal(phone.pub, phone.id, new Uint8Array([1, 2, 3]), {name: "x.exe", type: "application/x-msdownload"});
   eq((await L.dropOpen(phone.priv, odd.item, odd.ct)).meta.type, "", "an unexpected file type isn't passed on");
+  // a document sealed by Forever Home or Golden Nest (their shared DC.seal, same format): opened with that app's check
+  const DCsrc = require("fs").readFileSync(require("path").join(__dirname, "doccheck.js"), "utf8");
+  const DC = new Function(DCsrc + "\nreturn DC;")();
+  const pdoc = new Uint8Array(5000).map((_, i) => i % 7), sha = await DC.sha256(pdoc);
+  const sealed = await DC.seal(phone.pub, phone.id, pdoc, {name: "Payslip.pdf", type: "application/pdf", from: "goldennest", check: {ok: false, title: "Net pay differs", why: ["£10 apart"], sha, facts: {kind: "payslip", pay: {net: 1}}}});
+  const op = await L.dropOpen(phone.priv, sealed.item, sealed.ct);
+  ok(op.meta.from === "goldennest" && op.meta.check.ok === false && op.meta.check.sha === sha && op.bytes.length === 5000, "Golden Nest's sealed document opens here with its check and fingerprint");
+  const fake = await DC.seal(phone.pub, phone.id, pdoc, {name: "x.pdf", type: "application/pdf", from: "dg20care"});
+  ok((await L.dropOpen(phone.priv, fake.item, fake.ct)).meta.from === "", "only Forever Home and Golden Nest can be named as the sender");
   const parts = Math.ceil(L.b64e(ct).length / L.DROP_PART);
   ok(parts >= 1 && L.b64d(L.b64e(ct)).every((b, i) => b === ct[i]), "base64 parts round-trip (" + parts + " part" + (parts === 1 ? "" : "s") + ")");
 })();

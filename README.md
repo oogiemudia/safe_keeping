@@ -68,9 +68,9 @@ The signing key is **not** in this repository. Every update must be signed with 
 
 Tests:
 ```
-node tests/logic.test.js           # pack, jobs, dates, privacy scrubbing, lender checks, visa rules, trips, decisions, bundles, reading in parts, details shared from documents, identity reuse (185)
+node tests/logic.test.js           # pack, jobs, dates, privacy scrubbing, lender checks, visa rules, trips, decisions, bundles, reading in parts, details shared from documents, identity reuse, links and second checks from the other apps (218)
 python3 tests/make_fixtures.py     # (once) a made-up 200-page statement PDF and a 30-page scan for the next check
-python3 tests/ui_check.py          # every screen with a pretend phone and Claude (4 pictures a call); 200-page and scanned reads; hostile text never runs
+python3 tests/ui_check.py          # every screen with a pretend phone and Claude (4 pictures a call); 200-page and scanned reads; hostile text never runs; documents sealed by Golden Nest collected with its check
 AJ=/usr/lib/android-sdk/platforms/android-23/android.jar; mkdir -p out/stubs out/c && javac -source 8 -target 8 -bootclasspath $AJ -d out/stubs $(find android/stubs -name '*.java') && javac -source 8 -target 8 -bootclasspath $AJ -cp out/stubs:android/test/lib/org-json.jar -d out/c $(find android/src -name '*.java') android/test/*.java
 for t in CryptTest UpdateTest PageRulesTest; do java -cp out/c:android/test/lib/org-json.jar:$AJ app.safekeeping.$t; done
 ```

@@ -990,7 +990,14 @@ public class MainActivity extends Activity {
                 return true;
             }
         }
-        @JavascriptInterface public boolean inEnd(String h, final String name, final String mime) { if (!open("inEnd")) return false;
+        @JavascriptInterface public boolean inEnd(String h, String name, String mime) { return inEndFrom(h, name, mime, "pc", ""); }
+        /**
+         * The same for a document another family app sealed for Safe Keeping (Forever Home or Golden Nest): announced as
+         * {t:"incoming", from:<that app>, tag:<its drop id>} so the page can attach that app's own check to it.
+         */
+        @JavascriptInterface public boolean inEndFrom(String h, final String name, final String mime, String fromApp, String tagIn) { if (!open("inEnd")) return false;
+            final String from = "foreverhome".equals(fromApp) || "goldennest".equals(fromApp) ? fromApp : "pc";
+            final String tag = tagIn != null && tagIn.matches("[0-9a-f]{24}") ? tagIn : "";
             final byte[] data;
             synchronized (heldData) {
                 if (h == null || !h.equals(inH) || inBuf == null || inBuf.size() == 0) return false;
@@ -1000,14 +1007,15 @@ public class MainActivity extends Activity {
                 @Override public void run() {
                     JSONObject o = new JSONObject();
                     try {
-                        o.put("t", "incoming"); o.put("from", "pc");
+                        o.put("t", "incoming"); o.put("from", from); if (!tag.isEmpty()) o.put("tag", tag);
                         if (locked) { o.put("error", "Locked"); }
                         else {
                             JSONArray items = new JSONArray();
-                            String nm = name == null ? "From your PC" : name.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", " ").trim();
-                            items.put(Vault.keep(MainActivity.this, data, mime == null ? "" : mime, nm.isEmpty() ? "From your PC" : nm));
+                            String dflt = "pc".equals(from) ? "From your PC" : "foreverhome".equals(from) ? "From Forever Home" : "From Golden Nest";
+                            String nm = name == null ? dflt : name.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", " ").trim();
+                            items.put(Vault.keep(MainActivity.this, data, mime == null ? "" : mime, nm.isEmpty() ? dflt : nm));
                             o.put("items", items);
-                            Log.add(MainActivity.this, "Took in a file from the PC drop box");
+                            Log.add(MainActivity.this, "pc".equals(from) ? "Took in a file from the PC drop box" : "Took in a document sealed by " + from);
                         }
                     } catch (Exception e) { try { o.put("error", "A file from your PC couldn't be kept"); } catch (Exception x) { /* ignore */ } }
                     if (!locked) deliver(o);
@@ -1038,6 +1046,30 @@ public class MainActivity extends Activity {
             } catch (Exception e) {
                 try { return new JSONObject().put("ok", false).put("why", "error").toString(); } catch (Exception x) { return null; }
             }
+        }
+        /**
+         * Documents Forever Home or Golden Nest sealed with this phone's Safe Keeping key (only this page can open them):
+         * "drops" lists them, "dropPart" hands over one piece (base64), "dropDone" tells that app to delete its copy.
+         * The other app answers only Safe Keeping signed with Safe Keeping's key; this side checks the other app's key.
+         */
+        @JavascriptInterface public String linkDrop(String pkg, String method, String arg) { if (!open("linkDrop")) return null;
+            if (!"drops".equals(method) && !"dropPart".equals(method) && !"dropDone".equals(method)) return null;
+            if (!"app.foreverhome".equals(pkg) && !"app.goldennest".equals(pkg)) return null;
+            if (arg != null && !arg.matches("[0-9a-f]{24}(:[0-9]{1,4})?")) return null;
+            try {
+                String cert = null, auth = null;
+                for (String[] p : LinkProvider.PEERS) if (p[0].equals(pkg)) cert = p[1];
+                for (String[] a : LinkProvider.AUTH) if (a[0].equals(pkg)) auth = a[1];
+                if (cert == null || auth == null || !LinkProvider.signedBy(MainActivity.this, pkg, cert)) return null;
+                android.os.Bundle b = getContentResolver().call(Uri.parse("content://" + auth), method, arg, null);
+                if (b == null) return null;
+                if ("dropPart".equals(method)) {
+                    byte[] d = b.getByteArray("d");
+                    return d == null || d.length > 256 * 1024 ? null : android.util.Base64.encodeToString(d, android.util.Base64.NO_WRAP);
+                }
+                String v = b.getString("drops".equals(method) ? "json" : "ok");
+                return v == null || v.length() > 200000 ? null : v;
+            } catch (Exception e) { return null; }
         }
         /** Keeps the screen on while Claude reads a long document, so the phone doesn't lock part-way. */
         @JavascriptInterface public boolean keepAwake(final boolean on) { if (!open("keepAwake")) return false;

@@ -70,7 +70,7 @@ public class LinkProvider extends ContentProvider {
 
     /** The page's summary, checked and stamped; kept until the next one replaces it. */
     static synchronized boolean put(Context c, String json, String version) {
-        if (json == null || json.length() > 20000) return false;
+        if (json == null || json.length() > 120000) return false;   // a summary plus the facts of up to 30 documents for the other apps to check
         try {
             JSONObject o = new JSONObject(json);
             o.put("at", System.currentTimeMillis());

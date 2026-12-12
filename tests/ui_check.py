@@ -91,6 +91,10 @@ MOCK = r"""
     notificationsAllowed: () => true, updateState: () => JSON.stringify({status: "Up to date (version 1.0.0)", allowed: true, quiet: true}),
     offlineVersion: () => "x", linkPut: s => { window.__link = JSON.parse(s); return true; },
     linkGet: pkg => JSON.stringify((window.__peers || {})[pkg] || {ok: false, why: "missing"}),
+    linkDrop: (pkg, m, arg) => { const D = (window.__drops || {})[pkg]; if (!D) return null; D.calls.push(m + " " + (arg || ""));
+      if (m === "drops") return JSON.stringify(D.items.filter(x => !D.done.includes(x.id))); if (m === "dropPart") { const [id, i] = arg.split(":"); return (D.parts[id] || [])[+i] || null; }
+      if (m === "dropDone") { D.done.push(arg); return "ok"; } return null; },
+    inEndFrom: (h, name, mime, from, tag) => { window.__inFrom = {name, from, tag}; push({t: "incoming", from, tag, items: [{fid: "0".repeat(29) + "888", mime: mime || "application/pdf", name, pages: 1, size: window.__inLen}]}); return true; },
     inBegin: () => { window.__inLen = 0; return "h1"; }, inPart: (h, b) => { window.__inLen += atob(b).length; return true; },
     inEnd: (h, name, mime) => { window.__inName = name; push({t: "incoming", from: "pc", items: [{fid: "%032x".replace("%032x", "0".repeat(29) + "777"), mime: mime || "application/pdf", name, pages: 1, size: window.__inLen}]}); return true; },
     pages: (req, fids, maxPx, maxPages) => window.SafeApp.pagesFrom(req, fids, maxPx, maxPages, 0),
@@ -353,7 +357,34 @@ def main():
         pg.screenshot(path=str(SHOTS / "18-linked-apps.png"), full_page=True)
         check(pg.locator("text=Your other apps").count() == 1 and pg.locator("text=Forever Home needs your mortgage pack by 20 Jan 2027").count() == 1, "Home shows what Forever Home needs from here")
         check(pg.locator("text=runs to 14 Feb 2027").count() >= 1 and pg.locator("text=Update it to link").count() == 1, "DG20 Care's dates are checked against the papers; Golden Nest asks for its update")
-        check(pg.evaluate("window.__link && window.__link.v === 2 && window.__link.car && 'renewals' in window.__link"), "Safe Keeping shares its summary for the other apps")
+        check(pg.evaluate("window.__link && window.__link.v === 3 && window.__link.car && 'renewals' in window.__link"), "Safe Keeping shares its summary for the other apps")
+        ctx.close()
+        # a document Golden Nest checked and sealed with Safe Keeping's key: collected, opened, filed with Golden Nest's check
+        import subprocess
+        meta = {"name": "Payslip Nov.pdf", "type": "application/pdf", "from": "goldennest", "check": {"ok": True, "title": "Matches the pay recorded on 28 Nov 2026", "why": [], "facts": {"kind": "payslip", "pay": {"payDate": "2026-11-28", "net": 2010.5}}, "at": 1}}
+        sealed = json.loads(subprocess.check_output(["node", str(ROOT / "tests" / "seal_for_test.js"), json.dumps(idx["drop"]["pub"]), idx["drop"]["id"], str(FIX / "statement-200.pdf"), json.dumps(meta)]))
+        drops = {"app.goldennest": {"items": [sealed["item"]], "parts": {sealed["item"]["id"]: sealed["parts"]}, "done": [], "calls": []}}
+        idx2 = json.loads(json.dumps(idx)); idx2["pending"] = []
+        idx2["docs"].append({"id": "gnslip", "kind": "statement", "title": "Northern Bank Nov", "from": "2026-11-01", "to": "2026-11-30", "acct": {"bank": "Northern Bank", "type": "current", "last4": "1234", "opening": 100, "closing": 812.34, "salary": []}, "files": [{"fid": "f" * 32, "pages": 1}], "notes": [], "who": "me", "added": 1})
+        peers3 = {"app.goldennest": {"ok": True, "data": {"kind": "golden-nest", "checks": [{"ref": "gnslip", "ok": False, "title": "Closing balance £812.34; Golden Nest has £700.00 for that day", "why": ["£112.34 apart"]}]}}}
+        ctx = b.new_context(viewport={"width": 390, "height": 844})
+        pg = ctx.new_page(); pg.on("pageerror", lambda e: errors.append(str(e)))
+        phone3 = mock.replace("let index = " + json.dumps(household()) + ";", "let index = " + json.dumps(idx2) + ";")
+        pg.add_init_script("window.__dbSeed = {}; window.__peers = " + json.dumps(peers3) + "; window.__drops = " + json.dumps(drops) + ";" + DBMOCK); pg.add_init_script(phone3); pg.goto(html + "#home"); pg.wait_for_timeout(2000)
+        got = pg.evaluate("window.__inFrom") or {}
+        check(got.get("from") == "goldennest" and got.get("tag") == sealed["item"]["id"] and pg.evaluate("window.__inLen") == sealed["size"], "Safe Keeping collects Golden Nest's sealed document and opens it exactly")
+        check(pg.evaluate("window.__drops['app.goldennest'].done.length") == 1, "and tells Golden Nest to delete its sealed copy")
+        pend = pg.evaluate("window.__index().pending")
+        check(pend and pend[-1].get("peer", {}).get("by") == "goldennest" and pend[-1]["peer"]["ok"] is True and pend[-1]["peer"]["facts"]["pay"]["net"] == 2010.5, "it waits to be filed with Golden Nest's check attached")
+        pg.goto(html + "#docs"); pg.wait_for_timeout(400)
+        check(pg.locator("button.doc", has_text="Northern Bank Nov").locator("text=Checks disagree").count() == 1, "a document Golden Nest disagrees with is tagged in the list")
+        pg.locator("button.doc", has_text="Northern Bank Nov").first.click(); pg.wait_for_timeout(400)
+        check(pg.locator("text=Checked by").count() == 1 and pg.locator("text=Closing balance £812.34; Golden Nest has £700.00").count() == 1, "the document shows each check, with Golden Nest's reason")
+        pg.locator("text=Checked by").first.scroll_into_view_if_needed(); pg.screenshot(path=str(SHOTS / "19-checked-by.png"))
+        pg.goto(html + "#home"); pg.wait_for_timeout(500)
+        check(pg.locator("text=Golden Nest doesn't agree with Northern Bank Nov").count() == 1, "Home says which document Golden Nest disagrees with")
+        lk = pg.evaluate("window.__link") or {}
+        check(lk.get("v") == 3 and lk.get("inbox", {}).get("id") == idx["drop"]["id"] and "d" not in lk.get("inbox", {}).get("pub", {}) and any(v.get("ref") == "gnslip" for v in lk.get("verify", [])), "the summary gives the other apps Safe Keeping's public key and the facts to check")
         ctx.close()
         # an app from before 1.3.0: no text from the phone and no pages past 20, so a long scan asks for the update
         ctx = b.new_context(viewport={"width": 390, "height": 844})
