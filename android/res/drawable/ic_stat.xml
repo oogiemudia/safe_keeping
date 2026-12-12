@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- the keyhole is cut out by drawing it the opposite way round to the shield (non-zero fill) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FFFFFFFF"
+        android:pathData="M12,2.5 L20,5.6 L20,11.8 C20,16.7 16.6,20.4 12,21.5 C7.4,20.4 4,16.7 4,11.8 L4,5.6 Z M12,8.3 A2.3,2.3 0 1,0 12,12.9 A2.3,2.3 0 1,0 12,8.3 Z M11.1,12.9 L10.4,16.4 L13.6,16.4 L12.9,12.9 Z" />
+</vector>

@@ -1,0 +1,8 @@
+android/build/
+android/assets/
+out/
+tests/shots/
+*.jks
+*.keystore
+key.b64
+javac.*.args

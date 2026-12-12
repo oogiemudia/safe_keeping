@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="app.safekeeping"
+    android:versionCode="1"
+    android:versionName="1.0.0">
+    <!-- 33, as the family's other apps: the plain build tools here can't build for newer targets, and 33 runs fine on Android 14 and 15 -->
+    <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="33" />
+
+    <!-- the app page on claude.ai (Claude reads documents through it), and update checks on GitHub -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- reminders that repeat until done -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- installing its own updates: Android asks once; on Android 12+ later updates can install without a tap -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
+    <!-- No camera or storage permission: photos come from the phone's own camera app, files through Android's picker. -->
+
+    <queries>
+        <!-- the family's other apps, which may read Safe Keeping's short summary (each signed with its own key) -->
+        <package android:name="app.foreverhome" />
+        <package android:name="app.goldennest" />
+        <intent><action android:name="android.media.action.IMAGE_CAPTURE" /></intent>
+        <intent><action android:name="android.intent.action.SEND" /><data android:mimeType="*/*" /></intent>
+    </queries>
+
+    <application
+        android:label="@string/app_name"
+        android:icon="@mipmap/ic_launcher"
+        android:theme="@style/AppTheme"
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:hardwareAccelerated="true"
+        android:usesCleartextTraffic="false">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:screenOrientation="portrait"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|keyboardHidden|keyboard|screenLayout|smallestScreenSize|uiMode">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- safekeeping://docs, //pack, //dates, //settings open the app at that page -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="safekeeping" />
+            </intent-filter>
+            <!-- shows Safe Keeping in the share menu for PDFs and pictures: statements, payslips, letters, photos -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/pdf" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/pdf" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+        </activity>
+        <!-- daily reminders; after a restart or an update it sets them again, and the update checks too -->
+        <receiver android:name=".Reminders" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+        <receiver android:name=".Updates" android:exported="false" />
+        <!-- the camera's photo, and plain copies of documents you chose to share: only with a one-off permission -->
+        <provider android:name=".FilesProvider" android:authorities="app.safekeeping.files" android:exported="false" android:grantUriPermissions="true" />
+        <!-- a short summary for Forever Home and Golden Nest only, each checked by its signing key -->
+        <provider android:name=".LinkProvider" android:authorities="app.safekeeping.link" android:exported="true" />
+    </application>
+</manifest>

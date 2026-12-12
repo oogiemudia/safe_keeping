@@ -1,0 +1,191 @@
+// Checks the page's pure logic (between LOGIC-START and LOGIC-END in web/app.html). Run: node tests/logic.test.js
+// Every figure and name here is made up.
+const fs = require("fs"), path = require("path");
+const src = fs.readFileSync(path.join(__dirname, "..", "web", "app.html"), "utf8");
+const a = src.indexOf("/* =============================================================== LOGIC-START");
+const b = src.indexOf("/* ============================================================== LOGIC-END */");
+if (a < 0 || b < 0) throw new Error("logic markers not found");
+const L = new Function(src.slice(a, b) + "\nreturn L;")();
+let pass = 0, fail = 0;
+const ok = (c, what) => { if (c) pass++; else { fail++; console.log("FAIL:", what); } };
+const eq = (x, y, what) => ok(JSON.stringify(x) === JSON.stringify(y), what + ": got " + JSON.stringify(x) + ", want " + JSON.stringify(y));
+
+// ---------- dates
+ok(L.isDate("2026-02-28") && !L.isDate("2026-02-30") && !L.isDate("2026-13-01") && !L.isDate("12/01/2026") && !L.isDate(null), "isDate");
+eq(L.addDays("2026-12-30", 3), "2027-01-02", "addDays over a year end");
+eq(L.addMonths("2026-01-31", 1), "2026-02-28", "addMonths clamps to month end");
+eq(L.addMonths("2026-12-15", -3), "2026-09-15", "addMonths back");
+eq(L.days("2026-12-01", "2026-12-12"), 11, "days between");
+eq(L.days("2026-03-28", "2026-03-30"), 2, "days across the clock change");
+eq(L.lastDay("2027-02"), "2027-02-28", "lastDay");
+eq(L.ymAdd("2026-12", 1), "2027-01", "ymAdd");
+eq(L.monthsBetween("2026-05-31", "2026-12-12"), 6, "monthsBetween");
+eq(L.fmt("2027-03-03"), "3 Mar 2027", "fmt");
+eq(L.nextPay("2026-11-30", "monthly"), "2026-12-31", "monthly pay on the last day stays on the last day");
+eq(L.nextPay("2026-11-28", "monthly"), "2026-12-28", "monthly pay on a set date");
+eq(L.nextPay("2026-12-08", "weekly"), "2026-12-15", "weekly pay");
+
+// ---------- privacy
+const sc = L.scrub("Card 4111 1111 1111 1234, acct 12345678, sort 20-45-67, NI QQ 12 34 56 C, passport 123456789, paid 2026-11-30, £1,234.56");
+ok(!/4111|12345678|20-45-67|QQ 12|123456789/.test(sc), "scrub hides numbers: " + sc);
+ok(/1234/.test(sc) && /5678/.test(sc) && /2026-11-30/.test(sc) && /£1,234.56/.test(sc), "scrub keeps last 4, dates and amounts: " + sc);
+ok(!/MORGA753116SM9IJ/.test(L.scrub("Licence MORGA753116SM9IJ 35")), "scrub hides a driving licence number");
+
+// ---------- tax years
+eq(L.taxYear("2025/26"), "2025/26", "taxYear as written");
+eq(L.taxYear("Tax year to 5 April 2026"), "2025/26", "taxYear from the year it ends");
+eq(L.taxYear("6 April 2025 to 5 April 2026"), "2025/26", "taxYear from two years");
+eq(L.taxYear("2025-2026"), "2025/26", "taxYear 2025-2026");
+eq(L.taxYearOf("2026-04-05"), "2025/26", "5 April is the old year");
+eq(L.taxYearOf("2026-04-06"), "2026/27", "6 April starts a new one");
+eq(L.p60Due("2026-12-12"), "2025/26", "P60 due in December 2026");
+eq(L.p60Due("2027-05-31"), "2025/26", "still 2025/26 at the end of May 2027");
+eq(L.p60Due("2027-06-01"), "2026/27", "2026/27 from June 2027");
+
+// ---------- Claude's reading, tidied
+const c = L.clean({kind: "payslip", title: "Payslip Acme Ltd Nov 2026 (NI QQ123456C)", issuer: "Acme Ltd", person: "Sam Smith", date: "2026-11-30",
+  payslip: {employer: "Acme Ltd", payDate: "2026-11-30", frequency: "monthly", gross: "2,500.00", net: 2010.5, taxCode: "1257 L", pension: 75},
+  notes: [{level: "green", text: "Paid on time"}, {level: "weird", text: "Something"}, {text: ""}], summary: "A payslip."});
+ok(c.kind === "payslip" && c.pay.gross === 2500 && c.pay.taxCode === "1257L" && c.person === "Sam" && c.pay.freq === "monthly", "clean payslip");
+ok(!/QQ123456C/.test(c.title), "clean scrubs the title");
+ok(c.notes.length === 2 && c.notes[1].level === "amber", "clean notes: bad level becomes amber, empty dropped");
+const cs = L.clean({kind: "statement", from: "2026-11-15", to: "2026-10-16", statement: {bank: "Barclays", accountType: "current", last4: "ending 12345678", salaryIn: [{from: "Acme", amount: 2010.5, date: "2026-11-30"}]}});
+ok(cs.from === "2026-10-16" && cs.to === "2026-11-15" && cs.acct.last4 === "5678" && cs.acct.main === true && cs.date === "2026-11-15", "clean statement: period swapped, last 4 only, pay goes in");
+ok(L.clean({kind: "nonsense"}).kind === "other" && L.clean(null).kind === "other", "clean unknown kind");
+eq(L.clean({kind: "p60", p60: {taxYear: "year ending 5 April 2026", employer: "Acme"}}).p60.taxYear, "2025/26", "clean P60 tax year");
+ok(L.json("Here you go: {\"a\":1} thanks").a === 1 && L.json("no json") === null, "json from Claude's text");
+
+// ---------- a household on file (made up)
+const T = "2026-12-12";
+let n = 0;
+const doc = o => Object.assign({id: "d" + (++n), files: [{fid: "f" + n, mime: "application/pdf", pages: 1}], notes: [], added: Date.parse("2026-11-01")}, o);
+const slip = (emp, date, freq, gross, code) => doc({kind: "payslip", title: "Payslip " + emp + " " + date, date, issuer: emp, pay: {employer: emp, payDate: date, freq, gross, taxCode: code}});
+const stmt = (bank, last4, from, to, extra) => doc(Object.assign({kind: "statement", title: bank + " " + to, from, to, date: to, acct: Object.assign({bank, type: "current", last4, salary: []}, extra || {})}));
+const ix = {docs: [], jobs: [], done: {}, mute: {}, pending: [], backupAt: 0, settings: {remindTime: "19:00", applyFrom: "", people: [{id: "me", name: "Sam", mortgage: true}, {id: "p2", name: "Alex", mortgage: false}]}};
+// main job, monthly on the last day
+for (const d of ["2026-08-31", "2026-09-30", "2026-10-30", "2026-11-30"]) ix.docs.push(slip("Acme Ltd", d, "monthly", 2500, "1257L"));
+// second job, weekly on Tuesdays since mid September
+for (let d = "2026-09-15"; d <= "2026-12-08"; d = L.addDays(d, 7)) ix.docs.push(slip("Night Guard", d, "weekly", 150, "BR"));
+// current account where pay goes in, statements 16th to 15th; one month missing
+ix.docs.push(stmt("Barclays", "1111", "2026-08-16", "2026-09-15", {main: true}));
+ix.docs.push(stmt("Barclays", "1111", "2026-09-16", "2026-10-15", {main: true}));
+ix.docs.push(stmt("Barclays", "1111", "2026-11-16", "2026-12-15".replace("12-15", "12-10"), {main: true}));
+// a fuel card account: optional
+ix.docs.push(stmt("Monzo", "2222", "2026-11-01", "2026-11-30"));
+ix.docs.push(doc({kind: "passport", title: "Passport", expires: "2027-02-20", date: "2017-02-20"}));
+ix.docs.push(doc({kind: "savings", title: "LISA statement", date: "2026-11-30", from: "2026-11-01", to: "2026-11-30", acct: {bank: "Moneybox", type: "lisa", last4: "", salary: []}}));
+ix.docs.push(doc({kind: "insurance", title: "Car insurance", about: "car Corolla", issuer: "Brightside", expires: "2027-01-05"}));
+
+let items = L.pack(ix, T);
+const it = k => items.find(i => i.key === k);
+ok(it("me:id").status === "soon" && it("me:id").detail.includes("20 Feb 2027"), "photo ID in date but under 90 days: soon");
+ok(it("me:pay:acme").status === "ok" && it("me:pay:acme").docs.length === 3, "Acme: 3 monthly payslips: " + JSON.stringify(it("me:pay:acme")));
+const ng = it("me:pay:night guard");
+ok(ng && ng.status === "ok" && ng.docs.length === 13, "Night Guard: 13 weekly payslips: " + JSON.stringify(ng && {s: ng.status, n: ng.docs.length, d: ng.detail}));
+const bar = it("me:acct:barclays:1111");
+ok(bar && bar.status === "part" && /Missing 16 Oct to 15 Nov/.test(bar.detail), "Barclays has a gap: " + JSON.stringify(bar && bar.detail));
+ok(it("me:acct:monzo:2222").optional === true, "an account pay doesn't go into is optional");
+ok(it("me:p60").status === "missing" && it("me:p60").title.includes("2025/26"), "P60 for 2025/26 missing");
+ok(it("me:deposit").status === "ok", "LISA statement from the last 3 months");
+ok(it("me:address").status === "ok" && it("me:address").detail.includes("Barclays"), "a current account statement proves the address");
+ok(items.some(i => i.key === "me:contract:night guard" && i.optional), "a job with payslips going back under 6 months suggests a contract");
+ok(!items.some(i => i.who === "p2"), "partner not on the mortgage: not in the pack");
+let s = L.score(items);
+ok(s.total === 7 && s.ready === 5, "score: 7 required, 5 ready: " + JSON.stringify(s));
+// fill the gap and add a P60: ready rises
+ix.docs.push(stmt("Barclays", "1111", "2026-10-16", "2026-11-15", {main: true}));
+ix.docs.push(doc({kind: "p60", title: "P60 Acme", p60: {employer: "Acme Ltd", taxYear: "2025/26"}}));
+items = L.pack(ix, T); s = L.score(items);
+ok(s.ready === 7, "all ready after filling the gap and adding the P60: " + JSON.stringify(s) + " " + JSON.stringify(items.filter(i => !L.ready(i) && !i.optional).map(i => [i.key, i.status, i.detail])));
+// joint: the partner's items appear
+ix.settings.people[1].mortgage = true;
+items = L.pack(ix, T);
+ok(items.some(i => i.key === "p2:id" && i.title.includes("Alex")) && L.score(items).total > 7, "joint mortgage adds the partner's items");
+ix.settings.people[1].mortgage = false;
+// expired ID
+const ix2 = JSON.parse(JSON.stringify(ix));
+ix2.docs.find(d => d.kind === "passport").expires = "2026-11-01";
+ok(L.pack(ix2, T).find(i => i.key === "me:id").status === "old", "expired passport: out of date");
+
+// ---------- gaps
+eq(L.gaps([{from: "2026-01-01", to: "2026-01-31"}, {from: "2026-02-01", to: "2026-02-28"}], "2026-01-01", "2026-02-28"), [], "no gaps");
+eq(L.gaps([{from: "2026-01-01", to: "2026-01-31"}, {from: "2026-03-01", to: "2026-03-31"}], "2026-01-01", "2026-03-31"), [["2026-02-01", "2026-02-28"]], "a missing month");
+eq(L.gaps([{date: "2026-03-31"}], "2026-01-01", "2026-03-31"), [["2026-01-01", "2026-02-28"]], "a statement with only a date covers its month");
+
+// ---------- jobs
+let jobs = L.allJobs(ix, T);
+const j = k => jobs.find(x => x.key.startsWith(k));
+ok(j("slip:acme:2026-12-31") && j("slip:acme:2026-12-31").due === "2027-01-02", "next Acme payslip expected 31 Dec, job from 2 Jan");
+ok(j("slips:night guard:2026-11") === undefined, "all November weekly payslips on file: no job");
+ok(j("stmt:barclays:1111:2027-01-10") && j("stmt:monzo:2222:2026-12-30"), "next statements expected: " + jobs.map(x => x.key).join(" | "));
+ok(j("exp:") && j("exp:").title.startsWith("Renew: Passport") && j("exp:").due === "2026-10-23", "passport renewal from 120 days before");
+ok(jobs.some(x => x.key.startsWith("exp:") && x.title.startsWith("Compare and renew: Car insurance") && x.due === "2026-12-06"), "insurance renewal 30 days before");
+ok(j("backup:") && j("backup:").due === "2026-11-04", "first backup 3 days after the first document");
+ok(!j("p60:"), "P60 on file: no P60 job");
+// a weekly payslip missing from November
+const missingWeek = ix.docs.findIndex(d => d.pay && d.pay.payDate === "2026-11-10");
+const ix3 = JSON.parse(JSON.stringify(ix)); ix3.docs.splice(missingWeek, 1);
+const wk = L.allJobs(ix3, T).find(x => x.key === "slips:night guard:2026-11");
+ok(wk && wk.due === "2026-12-03" && /10 Nov/.test(wk.why), "missing weekly payslip: one job for November: " + JSON.stringify(wk));
+// done and mute
+ix.done["slip:acme:2026-12-31"] = T;
+ok(!L.allJobs(ix, T).some(x => x.key === "slip:acme:2026-12-31"), "ticked off: gone");
+ix.mute["acct:monzo:2222"] = true;
+ok(!L.allJobs(ix, T).some(x => x.key.startsWith("stmt:monzo")), "muted account: no statement jobs");
+// a newer passport clears the renewal
+ix.docs.push(doc({kind: "passport", title: "New passport", expires: "2036-12-01"}));
+ok(!L.allJobs(ix, T).some(x => x.key.startsWith("exp:") && x.title.includes("Renew: Passport")), "newer passport on file: renewal gone");
+// a renewed insurance only clears when it covers the same thing
+ix.docs.push(doc({kind: "insurance", title: "Home insurance", about: "home contents", issuer: "Brightside", expires: "2027-09-01"}));
+ok(L.allJobs(ix, T).some(x => x.title.startsWith("Compare and renew: Car insurance")), "home policy doesn't clear the car policy reminder");
+ix.docs.push(doc({kind: "insurance", title: "Car insurance 2027", about: "Car Corolla", issuer: "Other Co", expires: "2028-01-05"}));
+ok(!L.allJobs(ix, T).some(x => x.title.startsWith("Compare and renew: Car insurance (")), "new car policy clears it");
+// pack reminders 6 weeks before applying
+ix.settings.applyFrom = "2027-01";
+const ix4 = JSON.parse(JSON.stringify(ix)); ix4.docs = ix4.docs.filter(d => d.kind !== "p60");
+ok(L.allJobs(ix4, T).some(x => x.key === "pack:me:p60:2027-01" && x.due === "2026-11-17"), "pack item missing 45 days before applying: a job");
+ix.settings.applyFrom = "";
+// pending files
+ix.pending = [{gid: "g", files: [{fid: "x"}]}];
+ok(L.allJobs(ix, T).some(x => x.key === "pending" && x.fixed), "files waiting: a job that can't be dismissed");
+ix.pending = [];
+// your own jobs
+ix.jobs.push({id: "j1", title: "Ask HMRC", due: "2026-12-01", every: "m"});
+ok(L.allJobs(ix, T).some(x => x.key === "job:j1" && x.custom), "own job listed");
+eq(L.nextDue("2026-12-01", "m"), "2027-01-01", "monthly job moves a month");
+eq(L.nextDue("2026-12-01", "y"), "2027-12-01", "yearly job");
+const rem = L.reminderItems(ix, T);
+ok(rem.length > 0 && rem.every(r => r.title && r.from && r.k === "task"), "reminder items for the phone");
+
+// ---------- income and lender checks
+const inc = L.income(ix, T);
+const acme = inc.find(x => x.name === "Acme Ltd"), night = inc.find(x => x.name === "Night Guard");
+ok(acme && Math.round(acme.yearly) === 30000, "Acme £2,500 a month: £30,000 a year");
+ok(night && Math.round(night.yearly) === 7800, "Night Guard £150 a week: £7,800 a year");
+const ix5 = JSON.parse(JSON.stringify(ix));
+ix5.docs.push(slip("Night Guard", "2026-12-09", "weekly", 150, "1257L"));
+ix5.docs.find(d => d.id === ix5.docs.filter(x => x.pay && x.pay.employer === "Acme Ltd").sort((p, q) => q.pay.payDate.localeCompare(p.pay.payDate))[0].id).notes = [{level: "red", text: "Gambling payment", date: "2026-11-20"}];
+const ch = L.checks(ix5, T);
+ok(ch.some(x => /More than one job/.test(x.text)), "two allowance codes flagged");
+ok(ch.some(x => x.level === "info" && /Night Guard payslips on file go back 2 months/.test(x.text)), "second job tenure note: " + JSON.stringify(ch.map(x => x.text)));
+ok(ch[0].level === "red", "red notes first");
+const ix6 = JSON.parse(JSON.stringify(ix));
+ix6.docs.filter(d => d.pay && d.pay.employer === "Acme Ltd").forEach(d => { d.pay.taxCode = "BR"; });
+ok(L.checks(ix6, T).some(x => /main job, Acme Ltd, uses tax code BR/.test(x.text)), "BR on the main job flagged");
+ix6.docs.filter(d => d.pay && d.pay.employer === "Acme Ltd").forEach(d => { d.pay.taxCode = "1257LM1"; });
+ok(L.checks(ix6, T).some(x => /Emergency tax code 1257LM1/.test(x.text)), "emergency code flagged");
+
+// ---------- small helpers
+eq(L.fileName({title: "Payslip: Acme/Ltd <Nov>", date: "2026-11-30"}, 0, 1, "application/pdf"), "Payslip Acme Ltd Nov 2026-11-30.pdf", "safe file name");
+eq(L.fileName({title: "Passport"}, 1, 2, "image/jpeg"), "Passport part 2.jpg", "file name for a page");
+ok(L.search(ix.docs, "acme 2026-11").length === 1 && L.search(ix.docs, "barclays").length >= 3 && L.search(ix.docs, "").length === ix.docs.length, "search");
+const base = {v: 1, docs: [{id: "a", files: []}], jobs: [], done: {x: "1"}, mute: {}, pending: [], settings: {people: [{id: "me", name: ""}], applyFrom: ""}};
+const m = L.mergeIndex(base, {docs: [{id: "a", files: [], title: "changed"}, {id: "b", files: []}], jobs: [{id: "j"}], done: {x: "0", y: "1"}, settings: {people: [{id: "me", name: "Sam"}], applyFrom: "2027-06"}});
+ok(m.added === 1 && m.ix.docs.length === 2 && !m.ix.docs[0].title && m.ix.done.x === "1" && m.ix.done.y === "1" && m.ix.settings.people[0].name === "Sam" && m.ix.settings.applyFrom === "2027-06", "restore merges without replacing");
+const txt = L.packText(ix, L.pack(ix, T), T);
+ok(txt.startsWith("Mortgage documents for Sam") && /✓ Photo ID/.test(txt), "pack covering note");
+eq(L.whoGuess("ALEX", ix), "p2", "whose document: partner by first name");
+eq(L.whoGuess("Jordan", ix), "me", "anyone else defaults to you");
+
+console.log(`logic: ${pass} passed, ${fail} failed`);
+if (fail) process.exit(1);
