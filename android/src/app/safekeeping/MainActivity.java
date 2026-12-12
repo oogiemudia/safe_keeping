@@ -255,6 +255,7 @@ public class MainActivity extends Activity {
         if (locked) return;
         locked = true;
         synchronized (heldData) { heldData.clear(); }
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         cover.setVisibility(View.VISIBLE);
         push("locked");
     }
@@ -968,6 +969,14 @@ public class MainActivity extends Activity {
             off = Math.max(0, off); len = Math.max(0, Math.min(len, 4 << 20));
             if (off >= d.length) return "";
             return android.util.Base64.encodeToString(d, off, Math.min(len, d.length - off), android.util.Base64.NO_WRAP);
+        }
+        /** Keeps the screen on while Claude reads a long document, so the phone doesn't lock part-way. */
+        @JavascriptInterface public boolean keepAwake(final boolean on) { if (!open("keepAwake")) return false;
+            runOnUiThread(new Runnable() { @Override public void run() {
+                if (on && !locked) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            } });
+            return true;
         }
         @JavascriptInterface public boolean dataClose(String h) { if (!open("dataClose")) return false; synchronized (heldData) { if (h != null) heldData.remove(h); } return true; }
         @JavascriptInterface public boolean addCamera() { if (!open("addCamera")) return false; runOnUiThread(new Runnable() { @Override public void run() { openCamera(); } }); return true; }

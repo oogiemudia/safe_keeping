@@ -1,9 +1,9 @@
 {
-  "versionCode": 4,
-  "versionName": "1.3.0",
-  "apk": "https://raw.githubusercontent.com/oogiemudia/safe_keeping/main/updates/safe-keeping-1.3.0.apk",
-  "sha256": "73ff129e786cd7c021701d684ca9fe93424963d5cc8d4b4b90837f62ba5c2dd2",
+  "versionCode": 5,
+  "versionName": "1.3.1",
+  "apk": "https://raw.githubusercontent.com/oogiemudia/safe_keeping/main/updates/safe-keeping-1.3.1.apk",
+  "sha256": "71f7f322c120b26f09d7d263fb3e1305cf2d56c190bc8a6657ee0067926bd484",
   "size": 164852,
   "minSdk": 24,
-  "notes": "Claude reads every page of long documents (up to hundreds of pages): a PDF's own text is read on the phone and sent in parts, scans go a few pictures at a time, and progress is kept if it stops. Pages can be viewed 20 at a time."
+  "notes": "Claude reads every page of long documents (up to hundreds of pages): a PDF's own text is read on the phone and sent in parts, scans go a few pictures at a time, and progress is kept if it stops. The screen stays on while it reads. Pages can be viewed 20 at a time."
 }

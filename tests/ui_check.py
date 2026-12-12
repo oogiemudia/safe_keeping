@@ -83,7 +83,7 @@ MOCK = r"""
       setTimeout(() => push({t: "pages", req, images: Array.from({length: k}, (_, i) => ({b64: "%IMG%", w: 900, h: 1200, page: from + i})), total, from, errors: []}), 30); return true; },
     dataOpen: (req, fid) => { const b = BYTES[fid]; setTimeout(() => push(b ? {t: "data", req, h: "h" + fid, size: b.length, mime: "application/pdf"} : {t: "data", req, error: "Couldn't open that document"}), 20); return true; },
     dataRead: (h, off, len) => { const b = BYTES[h.slice(1)]; if (!b) return null; let t = ""; const e = Math.min(b.length, off + len); for (let i = off; i < e; i++) t += String.fromCharCode(b[i]); return btoa(t); },
-    dataClose: h => true,
+    dataClose: h => true, keepAwake: on => { log.push("keepAwake " + on); return true; },
     addCamera: () => { log.push("addCamera"); return true; }, addPick: () => { log.push("addPick"); return true; },
     deleteFiles: s => { log.push("deleteFiles " + s); return JSON.parse(s).length; },
     shareFiles: (f, t, x) => { window.__shared = {files: JSON.parse(f), title: t, text: x}; return true; },
@@ -219,6 +219,7 @@ def main():
                 pg.wait_for_timeout(500)
                 pg.locator("[data-act=read]").click(); pg.wait_for_timeout(250); shot("11-reading")
                 check(pg.locator("#readjob").count() == 1, "progress shows while a long document is read")
+                check(pg.evaluate("window.__calls.includes('keepAwake true')"), "the screen is kept on while reading")
                 pg.wait_for_function("document.querySelector('#fTitle')", timeout=60000); shot("12-read-200")
                 parts = pg.evaluate("window.__ai.filter(c => c.kind === 'part').length")
                 check(2 <= parts <= 6, "200 pages read in a few parts (%d)" % parts)
@@ -226,6 +227,7 @@ def main():
                 check(pg.evaluate("window.__ai.some(c => c.kind === 'part' && /--- Page 137 ---\\nNORTHERN BANK/.test(c.input) && /Page 137 of 200/.test(c.input))"), "the PDF's own text reaches Claude, page by page")
                 check(pg.evaluate("window.__ai.filter(c => c.kind === 'final').length === 1 && window.__ai.every(c => c.imgs <= 4 && c.bytes <= 262144)"), "one combining call; every call inside Claude's limits")
                 check(pg.locator("#fTitle").input_value() == "Northern Bank statements Jan-Dec 2026", "the combined reading fills the form")
+                check(pg.evaluate("window.__calls.lastIndexOf('keepAwake false') > window.__calls.lastIndexOf('keepAwake true')"), "the screen can sleep again afterwards")
                 pg.locator("[data-act=file]").click(); pg.wait_for_timeout(600); shot("13-doc-200")
                 check(pg.locator(".tag", has_text="Every page").count() == 1 and pg.locator("text=All 200 pages read").count() == 1, "the document shows every page was read")
                 check(pg.locator("text=Page 57 is faint").count() == 1 and "12345678" not in pg.content(), "issues shown, numbers scrubbed")

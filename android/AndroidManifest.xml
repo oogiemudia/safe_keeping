@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="app.safekeeping"
-    android:versionCode="4"
-    android:versionName="1.3.0">
+    android:versionCode="5"
+    android:versionName="1.3.1">
     <!-- 33, as the family's other apps: the plain build tools here can't build for newer targets, and 33 runs fine on Android 14 and 15 -->
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="33" />
 

@@ -265,7 +265,7 @@ ol.qs{margin:4px 0;padding-left:20px;display:flex;flex-direction:column;gap:4px;
 /* =============================================================== LOGIC-START
    Pure functions, no page access: tested in Node by tests/logic.test.js. */
 const L = {};
-L.PAGE_VERSION = "1.3.0+2026-12-12";
+L.PAGE_VERSION = "1.3.1+2026-12-12";
 
 /* ---------- dates: plain YYYY-MM-DD strings, read at local noon so clocks and time zones never shift a day */
 L.iso = d => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
@@ -1479,6 +1479,7 @@ async function readWhole(files, key, title) {
   const budget = Math.max(30000, Math.min(170000, ((lim && lim.maxPromptBytes) || 262144) - 70000));
   const ctl = new AbortController();
   job = {key, title: "Reading " + (title || "the document"), step: "Getting the pages ready", done: 0, total: 0, ctl};
+  bridge("keepAwake", true);                 // a long read takes minutes: the screen stays on so the phone doesn't lock
   render();
   try {
     // 1. every page: its own text where the PDF has it (read here on the phone), else its picture
@@ -1556,7 +1557,7 @@ async function readWhole(files, key, title) {
     c.readOf = {read: list.length, text: list.length - picPages.length, parts: plan.parts.length, at: Date.now()};
     if (S.ix && S.ix.reads) { delete S.ix.reads[key]; save(); }
     return c;
-  } finally { job = null; render(); }
+  } finally { job = null; bridge("keepAwake", false); render(); }
 }
 /* A fresh reading of a document already filed: the reading itself (digest, issues, lender notes) is kept straight away. */
 function keepReading(d, r) {
