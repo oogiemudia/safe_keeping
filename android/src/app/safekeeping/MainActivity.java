@@ -99,6 +99,9 @@ public class MainActivity extends Activity {
     private final java.util.LinkedHashMap<String, byte[]> heldData = new java.util.LinkedHashMap<String, byte[]>();
     private int heldN;
     static final int MAX_DATA = 48 << 20;
+    // a file arriving from the PC drop box, decrypted by the page and handed over in pieces; one at a time, dropped on lock
+    private String inH;
+    private java.io.ByteArrayOutputStream inBuf;
     private volatile long lastPoll;
     private volatile boolean cloudPage;
     private long bounceStart, navAt;
@@ -254,7 +257,7 @@ public class MainActivity extends Activity {
     void lock() {
         if (locked) return;
         locked = true;
-        synchronized (heldData) { heldData.clear(); }
+        synchronized (heldData) { heldData.clear(); inH = null; inBuf = null; }
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         cover.setVisibility(View.VISIBLE);
         push("locked");
@@ -969,6 +972,72 @@ public class MainActivity extends Activity {
             off = Math.max(0, off); len = Math.max(0, Math.min(len, 4 << 20));
             if (off >= d.length) return "";
             return android.util.Base64.encodeToString(d, off, Math.min(len, d.length - off), android.util.Base64.NO_WRAP);
+        }
+        /**
+         * A file from the PC drop box: the page decrypts it with the phone's key (kept in the vault) and hands it over in
+         * base64 pieces; inEnd keeps it in the vault like a picked file and announces it as {t:"incoming", from:"pc"}.
+         */
+        @JavascriptInterface public String inBegin() { if (!open("inBegin")) return null;
+            synchronized (heldData) { inH = "i" + (++heldN); inBuf = new java.io.ByteArrayOutputStream(); return inH; }
+        }
+        @JavascriptInterface public boolean inPart(String h, String b64) { if (!open("inPart")) return false;
+            synchronized (heldData) {
+                if (h == null || !h.equals(inH) || inBuf == null || b64 == null) return false;
+                byte[] b;
+                try { b = android.util.Base64.decode(b64, android.util.Base64.NO_WRAP); } catch (Exception e) { return false; }
+                if (inBuf.size() + b.length > Vault.MAX_FILE) { inH = null; inBuf = null; return false; }
+                inBuf.write(b, 0, b.length);
+                return true;
+            }
+        }
+        @JavascriptInterface public boolean inEnd(String h, final String name, final String mime) { if (!open("inEnd")) return false;
+            final byte[] data;
+            synchronized (heldData) {
+                if (h == null || !h.equals(inH) || inBuf == null || inBuf.size() == 0) return false;
+                data = inBuf.toByteArray(); inH = null; inBuf = null;
+            }
+            work.execute(new Runnable() {
+                @Override public void run() {
+                    JSONObject o = new JSONObject();
+                    try {
+                        o.put("t", "incoming"); o.put("from", "pc");
+                        if (locked) { o.put("error", "Locked"); }
+                        else {
+                            JSONArray items = new JSONArray();
+                            String nm = name == null ? "From your PC" : name.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", " ").trim();
+                            items.put(Vault.keep(MainActivity.this, data, mime == null ? "" : mime, nm.isEmpty() ? "From your PC" : nm));
+                            o.put("items", items);
+                            Log.add(MainActivity.this, "Took in a file from the PC drop box");
+                        }
+                    } catch (Exception e) { try { o.put("error", "A file from your PC couldn't be kept"); } catch (Exception x) { /* ignore */ } }
+                    if (!locked) deliver(o);
+                }
+            });
+            return true;
+        }
+        /**
+         * Another family app's short summary (what it has and needs), read through its link provider after checking it's
+         * signed with its pinned key. {ok, data} or {ok:false, why: unknown|missing|untrusted|old|refused|empty|error}.
+         */
+        @JavascriptInterface public String linkGet(String pkg) { if (!open("linkGet")) return null;
+            JSONObject o = new JSONObject();
+            try {
+                String cert = null, auth = null;
+                for (String[] p : LinkProvider.PEERS) if (p[0].equals(pkg)) cert = p[1];
+                for (String[] a : LinkProvider.AUTH) if (a[0].equals(pkg)) auth = a[1];
+                if (cert == null || auth == null) return o.put("ok", false).put("why", "unknown").toString();
+                try { getPackageManager().getPackageInfo(pkg, 0); } catch (Exception e) { return o.put("ok", false).put("why", "missing").toString(); }
+                if (!LinkProvider.signedBy(MainActivity.this, pkg, cert)) return o.put("ok", false).put("why", "untrusted").toString();
+                android.os.Bundle b;
+                try { b = getContentResolver().call(Uri.parse("content://" + auth), "get", null, null); }
+                catch (SecurityException e) { return o.put("ok", false).put("why", "refused").toString(); }
+                catch (IllegalArgumentException e) { return o.put("ok", false).put("why", "old").toString(); }
+                String json = b == null ? null : b.getString("json");
+                if (json == null || json.trim().isEmpty() || json.length() > 200000) return o.put("ok", false).put("why", "empty").toString();
+                return o.put("ok", true).put("data", new JSONObject(json)).toString();
+            } catch (Exception e) {
+                try { return new JSONObject().put("ok", false).put("why", "error").toString(); } catch (Exception x) { return null; }
+            }
         }
         /** Keeps the screen on while Claude reads a long document, so the phone doesn't lock part-way. */
         @JavascriptInterface public boolean keepAwake(final boolean on) { if (!open("keepAwake")) return false;

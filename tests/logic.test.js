@@ -447,5 +447,78 @@ eq(["Dependant partner of a Health and Care Worker", "Skilled Worker", "Health a
   ok(L.sameVal("2312", 2312) && L.sameVal("£27,786", 27786) && !L.sameVal(26500, 27786) && L.sameVal("Acme College Ltd", "acme college") && !L.sameVal("2027-01-10", "2027-01-11"), "sameVal");
 }
 
+
+// ---------- every visa check has guidance and a way to answer it
+{
+  const mk = (o) => Object.assign({id: "g" + Math.random().toString(36).slice(2, 8), files: [{fid: "f", pages: 1}], notes: []}, o);
+  const G = {docs: [mk({kind: "passport", title: "Passport", expires: "2030-01-01"})], visa: {job: {soc: "2314"}}, settings: {people: [{id: "me", name: "Sam"}]}};
+  const missing = [];
+  for (const st of ["switch", "ilr", "cit"]) for (const c of L.visaChecks(G, st, "2026-12-12")) {
+    const g = L.guideFor(st, c.key);
+    if (!g || !g.ask || !Array.isArray(g.get) || !g.links.every(x => /^https:\/\//.test(x[1]) && x[0])) missing.push(st + ":" + c.key);
+  }
+  eq(missing, [], "every check in every stage has guidance with official https links");
+  const v = L.visa(G), paths = [];
+  for (const k of Object.keys(L.ANSWERS)) for (const a of L.ANSWERS[k]) if (a.path) paths.push(a.path);
+  ok(paths.every(p => /^(current|job|english|family|sw|ilr|cit|answers)\.[a-zA-Z0-9]+$/.test(p)), "answers write only to visa details");
+  ok(L.answersFor("switch", "suit-history", v)[0].path === "answers.history" && L.answersFor("switch", "sponsor", v)[0].t === "yn", "suitability and sponsor checks have Yes/No answers");
+  ok(L.answersFor("ilr", "period", v).some(a => a.path === "answers.table3") && !L.answersFor("ilr", "period", {job: {soc: "1111"}}).some(a => a.path === "answers.table3"), "Table 3 is asked only for education codes");
+  ok(!L.answersFor("switch", "job", {job: {soc: "2312"}}).some(a => a.path === "answers.soc"), "a code the app already knows isn't asked about");
+  // an explicit No counts as No, not "not checked yet"
+  G.visa.answers = {sponsor: "no"};
+  const sp = L.switchChecks(G, "2026-12-12").find(c => c.key === "sponsor");
+  ok(sp.status === "no" && !sp.miss && /isn't on the register/.test(sp.why), "employer not on the register: a real No");
+  G.visa.answers = {sponsor: "yes"}; G.visa.job.sponsorChecked = "2026-12-12";
+  ok(L.switchChecks(G, "2026-12-12").find(c => c.key === "sponsor").status === "go", "on the register: Go");
+  G.visa.notes = {"switch:sponsor": "Checked the 5 Dec register"};
+  ok(/Your notes:\n- Checked the 5 Dec register/.test(L.bundleText(G, "switch", L.bundle(G, "switch", "2026-12-12"), L.decide(L.switchChecks(G, "2026-12-12"), L.bundle(G, "switch", "2026-12-12")))), "notes go in the bundle's contents list");
+}
+
+
+
+// ---------- the family's apps: what Safe Keeping shares and what it makes of theirs
+{
+  const mk = (o) => Object.assign({id: "p" + Math.random().toString(36).slice(2, 8), files: [{fid: "f", pages: 1}], notes: [], who: "me"}, o);
+  const P = {docs: [mk({kind: "mot", title: "MOT certificate", expires: "2027-03-02"}), mk({kind: "insurance", title: "Car insurance", about: "car Toyota Corolla", expires: "2027-01-31"}),
+    mk({kind: "evisa", title: "eVisa", expires: "2027-08-01", vz: {type: "Dependant partner", to: "2027-08-01"}}), mk({kind: "insurance", title: "Home contents", about: "home contents", expires: "2027-05-01"})],
+    settings: {people: [{id: "me", name: "Sam", mortgage: true}]}, visa: {}, jobs: [], done: {}, mute: {}, pending: []};
+  const o = L.linkOut(P, "2026-12-12");
+  ok(o.kind === "safe-keeping" && o.v === 2 && o.car.mot === "2027-03-02" && o.car.insurance === "2027-01-31" && !o.car.v5c && o.reside.until === "2027-08-01" && o.reside.monthsLeft === 7, "the summary says what's held: car papers, right to reside");
+  ok(o.renewals.some(r => r.title === "Home contents") && !o.renewals.some(r => r.kind === "evisa") && !JSON.stringify(o).includes("vz"), "renewals listed; no document contents or visa readings shared");
+  P.peers = {dg20care: {ok: true, at: 1, data: {kind: "dg20-care", car: "Corolla", dates: {mot: "2027-03-02", insurance: "2027-02-14", tax: "2027-04-01"}}},
+    foreverhome: {ok: true, at: 1, data: {kind: "forever-home", journey: {done: 4, total: 9, next: "Mortgage in principle"}, needs: {packBy: "2027-01-20", stage: "agreement in principle"}}},
+    goldennest: {ok: false, why: "old"}};
+  const pv = L.peerView(P, "2026-12-12"), dg = pv.find(p => p.id === "dg20care"), fh = pv.find(p => p.id === "foreverhome"), gn = pv.find(p => p.id === "goldennest");
+  ok(dg.state === "linked" && dg.lines.some(l => l.level === "green" && /MOT certificate here, valid to 2 Mar 2027/.test(l.text)), "DG20 Care's MOT date matches the certificate here");
+  ok(dg.lines.some(l => l.level === "amber" && /runs to 14 Feb 2027, but the policy here ends 31 Jan 2027/.test(l.text)) && dg.lines.some(l => /V5C/.test(l.text)), "a renewed insurance and the missing logbook are flagged");
+  ok(dg.jobs.some(j => /renewed car insurance/.test(j.title) && j.due === "2027-02-15"), "and a job to add the renewal");
+  ok(fh.lines.some(l => /mortgage pack by 20 Jan 2027/.test(l.text) && l.level !== "green") && fh.lines.some(l => l.act && l.act.val === "2027-01"), "Forever Home's deadline is checked against the pack, with an offer to set the month");
+  ok(gn.state === "old" && !gn.lines.length, "an app not yet updated says so");
+  ok(L.allJobs(P, "2026-12-12").some(j => j.key.startsWith("peer:fh:pack:")) && L.allJobs(P, "2026-12-12").some(j => j.key.startsWith("peer:dg:ins:")), "the linked apps' needs reach the Dates list");
+}
+
+// ---------- the drop box: end-to-end encryption from the PC to the phone
+const dropTests = (async () => {
+  const phone = await L.dropKeys(), other = await L.dropKeys();
+  ok(phone.priv.d && !phone.pub.d && /^[0-9a-f]{24}$/.test(phone.id), "the phone keeps the private key; only the public key is published");
+  const data = new Uint8Array(300000).map((_, i) => (i * 31) % 251);
+  const {item, ct} = await L.dropSeal(phone.pub, phone.id, data, {name: "Payslip Dec.pdf", type: "application/pdf"});
+  ok(!JSON.stringify(item).includes("Payslip") && ct.length === data.length + 16, "the stored item hides the name; the ciphertext carries a tag");
+  const got = await L.dropOpen(phone.priv, item, ct);
+  ok(got.meta.name === "Payslip Dec.pdf" && got.meta.type === "application/pdf" && got.bytes.length === data.length && got.bytes.every((b, i) => b === data[i]), "the phone opens it exactly");
+  let refused = 0;
+  try { await L.dropOpen(other.priv, item, ct); } catch (e) { refused++; }
+  const bent = ct.slice(); bent[1000] ^= 1;
+  try { await L.dropOpen(phone.priv, item, bent); } catch (e) { refused++; }
+  try { await L.dropOpen(phone.priv, Object.assign({}, item, {id: "0".repeat(24)}), ct); } catch (e) { refused++; }
+  eq(refused, 3, "another key, a changed byte or a changed id is refused");
+  const odd = await L.dropSeal(phone.pub, phone.id, new Uint8Array([1, 2, 3]), {name: "x.exe", type: "application/x-msdownload"});
+  eq((await L.dropOpen(phone.priv, odd.item, odd.ct)).meta.type, "", "an unexpected file type isn't passed on");
+  const parts = Math.ceil(L.b64e(ct).length / L.DROP_PART);
+  ok(parts >= 1 && L.b64d(L.b64e(ct)).every((b, i) => b === ct[i]), "base64 parts round-trip (" + parts + " part" + (parts === 1 ? "" : "s") + ")");
+})();
+
+dropTests.then(() => {
 console.log(`logic: ${pass} passed, ${fail} failed`);
 if (fail) process.exit(1);
+}).catch(e => { console.log('FAIL: drop tests threw', e); process.exitCode = 1; });

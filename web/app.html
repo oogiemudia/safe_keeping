@@ -119,6 +119,12 @@ dl.facts dt{color:var(--muted);font-weight:600}
 dl.facts dd{margin:0;overflow-wrap:anywhere}
 .flag{display:flex;gap:10px;align-items:flex-start;font-size:14px}
 .flag>span{flex:1}
+#dropCard.over{outline:2px dashed var(--accent);outline-offset:4px}
+.yn{display:flex;flex-direction:column;gap:6px;margin:8px 0;font-size:14px}
+.seg2{display:flex;gap:8px}.seg2 button{flex:1;min-height:44px;border-radius:10px;border:1.5px solid var(--line);background:transparent;color:inherit;font:inherit;font-weight:700}
+.seg2 button.on{background:var(--accent);border-color:var(--accent);color:#fff}
+.answers{margin-top:6px}.steps{margin:6px 0;padding-left:20px}.steps li{margin:3px 0}
+.answer{white-space:pre-wrap;margin-top:12px;font-size:15px}
 .f small.from{display:block;margin-top:3px;font-size:12px;font-weight:600;color:var(--accent-text)}
 .flag i{width:10px;height:10px;border-radius:50%;flex:none;margin-top:5px;background:var(--faint)}
 .flag.red i{background:var(--crit)} .flag.amber i{background:var(--gold)} .flag.green i{background:var(--ok)} .flag.info i{background:var(--info)}
@@ -267,7 +273,7 @@ ol.qs{margin:4px 0;padding-left:20px;display:flex;flex-direction:column;gap:4px;
 /* =============================================================== LOGIC-START
    Pure functions, no page access: tested in Node by tests/logic.test.js. */
 const L = {};
-L.PAGE_VERSION = "1.4.0+2026-12-12";
+L.PAGE_VERSION = "1.5.0+2026-12-12";
 
 /* ---------- dates: plain YYYY-MM-DD strings, read at local noon so clocks and time zones never shift a day */
 L.iso = d => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
@@ -665,6 +671,7 @@ L.allJobs = (ix, today) => {
     if (today >= start) for (const i of L.pack(ix, today)) if (!i.optional && !L.ready(i)) add("pack:" + i.key + ":" + set.applyFrom, "Mortgage pack: " + i.title, start, "pack", i.detail || i.need);
   }
   L.visaJobs(ix, today, add);
+  if (ix.peers) for (const pv of L.peerView(ix, today)) for (const j of pv.jobs) add(j.key, j.title, j.due, j.go, j.why);
   for (const e of ix.exports || []) if (e && e.at && !e.gone) add("exports:" + e.at, "Delete the " + e.n + " cop" + (e.n === 1 ? "y" : "ies") + " in Downloads › Safe Keeping", L.addDays(L.iso(new Date(e.at)), 1), "exports:" + e.at, "They aren't encrypted there");
   if ((ix.pending || []).length) { const n = ix.pending.length; out.push({key: "pending", title: "File the " + n + " document" + (n === 1 ? "" : "s") + " waiting", due: today, go: "new", auto: true, fixed: true}); }
   for (const t of ix.jobs || []) if (!t.done && L.isDate(t.due)) out.push({key: "job:" + t.id, id: t.id, title: t.title, due: t.due, every: t.every || "", custom: true});
@@ -904,7 +911,7 @@ const R = (key, title, rule, src, ok, why, extra) => Object.assign({key, title, 
 const newest = (docs, f) => docs.filter(f).sort((a, b) => (b.expires || b.to || b.date || "").localeCompare(a.expires || a.to || a.date || ""))[0];
 const englishOk = (e, docs, need) => {
   const ev = newest(docs, d => L.is(d, "english") && L.whoOf(d) === "me");
-  if (!e.how) return [false, "Choose how you'll prove your English in Your details"];
+  if (!e.how) return [false, "Choose how you'll prove your English below"];
   const how = (L.ENGLISH_HOW.find(x => x[0] === e.how) || [0, e.how])[1];
   if (e.how === "selt" && L.CEFR.indexOf(e.level || "") < L.CEFR.indexOf(need)) return [false, "Your test level is " + (e.level || "not set") + "; the rule needs " + need];
   if (!ev) return [false, how + ": add the certificate or Ecctis statement to the app"];
@@ -915,7 +922,7 @@ L.salaryNeed = j => {
   const soc = String(j.soc || "").trim();
   if (L.EDU_CODES.includes(soc)) {
     const r = soc === "2312" ? (L.RATES_2312.find(x => x[0] === j.scale) || [])[2] : L.num(j.goingRate);
-    return r ? {need: Math.max(L.EDU_FLOOR, r), why: "the higher of £25,000 and the pay-scale rate " + L.money(r), edu: true} : {need: null, why: soc === "2312" ? "Choose your pay-scale level in Your details" : "Add the pay-scale going rate for " + soc, edu: true};
+    return r ? {need: Math.max(L.EDU_FLOOR, r), why: "the higher of £25,000 and the pay-scale rate " + L.money(r), edu: true} : {need: null, why: soc === "2312" ? "Choose your pay-scale level below" : "Add the pay-scale going rate for " + soc, edu: true};
   }
   const g = L.num(j.goingRate);
   return g ? {need: Math.max(L.GENERAL_THRESHOLD, g), why: "the higher of £41,700 and the going rate " + L.money(g), edu: false} : {need: null, why: "Add the going rate for your occupation code", edu: false};
@@ -961,7 +968,7 @@ L.switchChecks = (ix, today) => {
   const on = L.isDate(j.applyOn) && j.applyOn >= today ? j.applyOn : today, when = on === today ? "today" : L.fmt(on);
   const vName = (L.VISAS.find(x => x[0] === c.type) || [0, ""])[1];
   out.push(R("allowed", "You can switch from your current visa", "You can't switch to a Skilled Worker visa from inside the UK if you're on a visit visa, a short-term student visa, a Parent of a Child Student visa, a seasonal worker visa, a domestic worker in a private household visa, immigration bail, or permission given outside the rules.", "switchTo",
-    !!c.type && !L.NO_SWITCH.includes(c.type), !c.type ? "Choose your current visa in Your details" : L.NO_SWITCH.includes(c.type) ? vName + ": you'd have to leave and apply from abroad" : vName + (c.type === "student" ? ". Students have extra conditions about finishing their course: check them" : ""), {type: "validity", miss: !c.type}));
+    !!c.type && !L.NO_SWITCH.includes(c.type), !c.type ? "Choose your current visa below" : L.NO_SWITCH.includes(c.type) ? vName + ": you'd have to leave and apply from abroad" : vName + (c.type === "student" ? ". Students have extra conditions about finishing their course: check them" : ""), {type: "validity", miss: !c.type}));
   out.push(L.identityCheck(v, docs, on, c.expires, vName, today));
   const by = L.isDate(j.cosDate) ? L.addMonths(j.cosDate, 3) : "";
   out.push(R("cos", "Certificate of sponsorship no more than 3 months old", "The applicant must have a certificate of sponsorship issued to them by their sponsor no more than 3 months before the date of application (Appendix Skilled Worker, SW 1.2(d)). If it was assigned too early, the application may be rejected.", "swrules",
@@ -970,10 +977,10 @@ L.switchChecks = (ix, today) => {
     L.isDate(c.expires) && c.expires >= on, !L.isDate(c.expires) ? "Add the date your current visa ends" : c.expires >= on ? "Valid until " + L.fmt(c.expires) + "; applying " + when : "It ends on " + L.fmt(c.expires) + ", before you plan to apply", {type: "suitability", miss: !L.isDate(c.expires)}));
   suitChecks(v, out);
   out.push(R("sponsor", "Your employer is a licensed sponsor", "Your employer must be a UK employer approved by the Home Office. Approved employers are on the register of licensed sponsors.", "sponsors",
-    !!j.sponsorChecked, j.sponsorChecked ? (j.sponsor || "Your employer") + " is on the register (you checked " + (L.isDate(j.sponsorChecked) ? L.fmt(j.sponsorChecked) : "it") + ")" : "Look your employer up on the register, then tick it in Your details", {link: L.RULE_SRC.sponsors[1], type: "eligibility", miss: true}));
-  const soc = String(j.soc || "").trim(), higher = L.HIGHER_SKILLED.includes(soc) || (/^\d{4}$/.test(soc) && !!j.socChecked);
+    !!j.sponsorChecked && v.answers.sponsor !== "no", v.answers.sponsor === "no" ? "You said your employer isn't on the register: they need a sponsor licence before they can sponsor you" : j.sponsorChecked ? (j.sponsor || "Your employer") + " is on the register (you checked " + (L.isDate(j.sponsorChecked) ? L.fmt(j.sponsorChecked) : "it") + ")" : "Look your employer up on the register, then answer below", {link: L.RULE_SRC.sponsors[1], type: "eligibility", miss: v.answers.sponsor !== "no"}));
+  const soc = String(j.soc || "").trim(), higher = L.HIGHER_SKILLED.includes(soc) || (/^\d{4}$/.test(soc) && !!j.socChecked && v.answers.soc !== "no");
   out.push(R("job", "Your job is an eligible occupation", "Your job's 4-digit occupation code must be listed as higher skilled. Medium-skilled jobs only qualify if they're on the immigration salary list or the temporary shortage list.", "occs",
-    higher, !/^\d{4}$/.test(soc) ? "Add the 4-digit occupation code from your certificate of sponsorship" : higher ? soc + " is listed as higher skilled" + (L.HIGHER_SKILLED.includes(soc) ? "" : " (you checked)") : "Check " + soc + " on the eligible occupations list, then tick it in Your details", {link: L.RULE_SRC.occs[1], type: "eligibility", miss: true}));
+    higher, !/^\d{4}$/.test(soc) ? "Add the 4-digit occupation code from your certificate of sponsorship" : higher ? soc + " is listed as higher skilled" + (L.HIGHER_SKILLED.includes(soc) ? "" : " (you checked)") : v.answers.soc === "no" ? "You said " + soc + " isn't on the eligible list" : "Check " + soc + " on the eligible occupations list, then answer below", {link: L.RULE_SRC.occs[1], type: "eligibility", miss: v.answers.soc !== "no"}));
   const sn = L.salaryNeed(j), sal = L.num(j.salary);
   out.push(R("salary", "Your salary meets the threshold", sn.edu ? "Some healthcare and education jobs have different salary rules: you must be paid at least £25,000, or the job's going rate from the national pay scales if that's higher. For occupation code 2312 in England the going rates are £22,387 (unqualified lecturer), £27,786 (qualified lecturer) and £41,905 (advanced teaching and training, or leadership and management), for full-time work." : "You must be paid at least £41,700 a year or your occupation's going rate, whichever is higher. It can be lower in some cases, such as new entrants.", sn.edu ? (soc === "2312" ? "scales" : "edu") : "job",
     sal != null && sn.need != null && sal >= sn.need, sal == null ? "Add the yearly salary on your certificate of sponsorship" : sn.need == null ? sn.why : L.money(sal) + (sal >= sn.need ? " meets " : " is below ") + sn.why, {need: sn.need, type: "eligibility", miss: sal == null || sn.need == null}));
@@ -1016,7 +1023,7 @@ L.ilrChecks = (ix, today) => {
   const v = L.visa(ix), docs = ix.docs || [], d = L.ilrDates(ix), out = [];
   const due = d ? (d.five || d.ten) : null, on = L.isDate(v.ilr.applyOn) ? v.ilr.applyOn : due && due > today ? due : today;
   out.push(R("period", "You've lived here long enough", "From 27 January 2027 most Skilled Workers need 10 years' continuous residence. Five years is enough if your sponsor pays you at least £50,271 (a one-off chance), or if all 5 years are in a public service job at RQF level 6 or above listed in Table 3 of Appendix Skilled Occupations, paid at least £25,000 and the going rate. On a 5-year route you must apply no later than 28 days after completing the 5 years; miss it, or be refused, and you need a further 5 years.", "hc791",
-    !!d && today >= due && on >= due, !d ? "Add the date your Skilled Worker visa started" : on < due ? "You plan to apply on " + L.fmt(on) + ", before you qualify on " + L.fmt(due) : d.five ? (today >= d.five ? "5 years done: apply by " + L.fmt(d.fiveBy) : "5-year route (" + d.fiveWhy + "): from " + L.fmt(d.five) + ", by " + L.fmt(d.fiveBy) + ". Otherwise from " + L.fmt(d.ten)) : (today >= d.ten ? "10 years done" : "10-year route: from " + L.fmt(d.ten) + (L.EDU_CODES.includes(String(v.job.soc || "")) && !v.job.table3 ? ". If your code is in Table 3, tick it in Your details: that could make it 5 years" : "")),
+    !!d && today >= due && on >= due, !d ? "Add the date your Skilled Worker visa started" : on < due ? "You plan to apply on " + L.fmt(on) + ", before you qualify on " + L.fmt(due) : d.five ? (today >= d.five ? "5 years done: apply by " + L.fmt(d.fiveBy) : "5-year route (" + d.fiveWhy + "): from " + L.fmt(d.five) + ", by " + L.fmt(d.fiveBy) + ". Otherwise from " + L.fmt(d.ten)) : (today >= d.ten ? "10 years done" : "10-year route: from " + L.fmt(d.ten) + (L.EDU_CODES.includes(String(v.job.soc || "")) && !v.job.table3 ? ". If your code is in Table 3, answer below: that could make it 5 years" : "")),
     {link: L.RULE_SRC.hc791rules[1], type: "eligibility", miss: !d, early: !!d && today < due && on >= due, from: due}));
   out.push(R("time", "Only Skilled Worker time counts", "The 5-year period must be time with permission as a Skilled Worker; for the 10-year period, time with permission on listed routes but not as a dependant.", "hc791rules",
     !!d, d ? "Your clock started on " + L.fmt(d.start) + ". Time before that as a dependant doesn't count" : "Add the date your Skilled Worker visa started", {type: "eligibility", miss: true}));
@@ -1057,11 +1064,11 @@ L.citChecks = (ix, today) => {
     a5 + " days abroad from " + L.fmt(five) + " to " + L.fmt(on) + (a5 > 450 && a5 <= 480 ? " (over 450, within the 480 normally disregarded)" : a5 > 480 ? " (over 480: only discretion up to 900)" : ""), {type: "eligibility"}));
   out.push(R("away1", "No more than 90 days abroad in the last 12 months", "You must not have had more than 90 days outside the UK in the 12 months before applying. The guidance normally disregards up to 100.", "an", a1 <= 100,
     a1 + " days abroad in the 12 months to " + L.fmt(on) + (a1 > 90 && a1 <= 100 ? " (over 90, within the 100 normally disregarded)" : a1 > 100 ? " (over 100)" : ""), {type: "eligibility"}));
-  out.push(R("breach", "No breach of immigration law in 5 years", "You must not have been in breach of the immigration laws in the 5 years before applying.", "an", v.answers.breach === "no", v.answers.breach === "no" ? "You answered no breaches" : v.answers.breach === "yes" ? "You answered there was a breach" : "Answer the question in Your details", {type: "suitability", miss: !v.answers.breach}));
-  out.push(R("character", "Good character", "You must be of good character. The guidance looks at things like criminal records, immigration history, and unpaid tax or debts to the government.", "an", v.answers.character === "no", v.answers.character === "no" ? "You answered nothing affects it" : v.answers.character === "yes" ? "You answered something may affect it" : "Answer the question in Your details", {type: "suitability", miss: !v.answers.character}));
+  out.push(R("breach", "No breach of immigration law in 5 years", "You must not have been in breach of the immigration laws in the 5 years before applying.", "an", v.answers.breach === "no", v.answers.breach === "no" ? "You answered no breaches" : v.answers.breach === "yes" ? "You answered there was a breach" : "Answer the question below", {type: "suitability", miss: !v.answers.breach}));
+  out.push(R("character", "Good character", "You must be of good character. The guidance looks at things like criminal records, immigration history, and unpaid tax or debts to the government.", "an", v.answers.character === "no", v.answers.character === "no" ? "You answered nothing affects it" : v.answers.character === "yes" ? "You answered something may affect it" : "Answer the question below", {type: "suitability", miss: !v.answers.character}));
   const eng = englishOk(v.english, docs, "B1"), liuk = newest(docs, x => L.is(x, "lifeinuk") && L.whoOf(x) === "me");
   out.push(R("english", "English at B1 or higher, and the Life in the UK test", "You must be able to communicate in English to an acceptable level (B1 or higher for approved qualifications) and have passed the Life in the UK test.", "an", eng[0] && !!liuk, !liuk ? "Add your Life in the UK pass letter" + (eng[0] ? "" : "; " + eng[1]) : eng[1], {docs: [eng[2] && eng[2].id, liuk && liuk.id].filter(Boolean), type: "eligibility", miss: true}));
-  out.push(R("referees", "Two referees", "Your application must be endorsed by 2 referees, each of whom has known you for at least 3 years.", "an", !!v.cit.referees, v.cit.referees ? "You've chosen your 2 referees" : "Choose 2 people who've known you 3 years or more, then tick it in Your details", {type: "evidence", miss: true}));
+  out.push(R("referees", "Two referees", "Your application must be endorsed by 2 referees, each of whom has known you for at least 3 years.", "an", !!v.cit.referees, v.cit.referees ? "You've chosen your 2 referees" : "Choose 2 people who've known you 3 years or more, then answer below", {type: "evidence", miss: true}));
   return out;
 };
 L.visaChecks = (ix, stage, today) => stage === "ilr" ? L.ilrChecks(ix, today) : stage === "cit" ? L.citChecks(ix, today) : L.switchChecks(ix, today);
@@ -1172,6 +1179,8 @@ L.bundleText = (ix, stage, sections, dec) => {
   dec.reasons.forEach(r => lines.push("- " + r.title + ": " + r.why));
   lines.push("", "Upload in this order (file names start with the number):");
   sections.forEach((s, si) => { lines.push("", String(si + 1).padStart(2, "0") + " " + s.name); s.items.forEach(i => lines.push("   " + (i.state === "ok" ? "[ready] " : i.state === "info" ? "[note] " : "[" + i.state + "] ") + i.label + (i.why ? " - " + i.why : ""))); });
+  const notes = Object.entries(((ix.visa || {}).notes) || {}).filter(([k]) => k.startsWith(stage + ":"));
+  if (notes.length) { lines.push("", "Your notes:"); notes.forEach(([k, t]) => lines.push("- " + t)); }
   lines.push("", "This list is for you; it isn't one of the documents to upload.");
   return lines.join("\n");
 };
@@ -1297,6 +1306,175 @@ L.reviewDocs = (ds, budget) => {
     return head + (body.length ? "\n   " + body.join("\n   ").replace(/\n(?! {3})/g, "\n   ") : "");
   }).join("\n");
 };
+
+/* ---------- each visa check: what it asks, how to get the evidence (official services first), and how to answer it here.
+   Links are GOV.UK or the official body. Checked 12 Dec 2026. Keys: "stage:check" first, then "check". */
+const SAR = ["Request your immigration records from the Home Office (subject access request)", "https://visas-immigration.service.gov.uk/product/saru"];
+const EVISA = ["View your eVisa and get a share code (UKVI account)", "https://www.gov.uk/view-prove-immigration-status"];
+const PTA = ["HMRC personal tax account: pay and employment for the last 5 years", "https://www.gov.uk/personal-tax-account"];
+L.GUIDE = {
+  "switch:allowed": {ask: "Whether the visa you hold now lets you switch to Skilled Worker without leaving the UK.", get: ["Your visa type is on your eVisa: sign in to your UKVI account, then save the status page as a PDF and add it here."], links: [EVISA]},
+  "switch:valid": {ask: "Whether your current visa will still be running on the day you apply.", get: ["The end date is on your eVisa.", "Apply before it ends: once it has ended there's nothing to switch from."], links: [EVISA]},
+  passport: {ask: "Proof of who you are: a valid passport, or the identity the Home Office already holds for you.", get: ["Passport in date: add it.", "Passport expired but your visa is current and your name, date of birth and nationality are unchanged: add the expired one. When you apply you confirm your identity with a face scan in the UK Immigration: ID Check app.", "If your name or nationality has changed, update your UKVI account before you apply."],
+    links: [["Using the UK Immigration: ID Check app", "https://www.gov.uk/guidance/using-the-uk-immigration-id-check-app"], ["Using your UKVI account (keep your details up to date)", "https://www.gov.uk/guidance/using-your-uk-visas-and-immigration-account"]]},
+  "switch:cos": {ask: "Your employer assigns you a certificate of sponsorship. You must apply within 3 months of the date it was assigned.", get: ["Ask your employer's HR or sponsorship team for the certificate's reference number and a copy of its details.", "Type the reference into the application form; add the copy here so the app knows the date, job, code and salary."], links: [L.RULE_SRC.switchTo]},
+  "switch:sponsor": {ask: "Whether your employer is on the Home Office register of licensed sponsors, for the Skilled Worker route.", get: ["Open the register and download the latest list (it's a large spreadsheet, updated regularly).", "Search for your employer's name; check the route says Skilled Worker.", "Then answer below."], links: [L.RULE_SRC.sponsors]},
+  "switch:job": {ask: "Whether your job's 4-digit occupation code is on the list of eligible occupations.", get: ["Your certificate of sponsorship shows the code your employer chose.", "Before you have it, find likely codes for your job title with the ONS occupation coding tool.", "Check the code in Appendix Skilled Occupations, then answer below."],
+    links: [["ONS occupation coding tool", "https://onsdigital.github.io/dp-classification-tools/standard-occupational-classification/ONS_SOC_occupation_coding_tool.html"], ["Appendix Skilled Occupations: eligible codes and going rates", "https://www.gov.uk/guidance/immigration-rules/immigration-rules-appendix-skilled-occupations"], L.RULE_SRC.occs]},
+  "switch:salary": {ask: "Whether your yearly salary is at least the threshold for your job.", get: ["Your salary is on your certificate of sponsorship and contract.", "Teaching and education jobs: the going rate comes from the national pay scales; choose your level below.", "Other jobs: find your code's going rate in Appendix Skilled Occupations (rates assume a 37.5-hour week)."], links: [L.RULE_SRC.scales, ["Skilled Worker visa: going rates for eligible occupations", "https://www.gov.uk/government/publications/skilled-worker-visa-going-rates-for-eligible-occupations"]]},
+  english: {ask: "Proof that your English is at the level the route needs.", get: ["A degree taught in English from outside the UK: get an Ecctis statement.", "No such qualification: pass a Secure English Language Test with an approved provider. In the UK those are IELTS SELT Consortium, LanguageCert, Pearson and Trinity College London.", "A UK degree, or a UK school qualification in English, also counts."],
+    links: [L.RULE_SRC.english, ["Approved English language tests (SELT)", "https://www.gov.uk/guidance/prove-your-english-language-abilities-with-a-secure-english-language-test-selt"], ["Ecctis (degree and English checks)", "https://www.ecctis.com"]]},
+  "switch:money": {ask: "Savings to support yourself, unless you've been in the UK with permission for 12 months or more.", get: ["Here 12 months or more on a visa: nothing to show.", "Otherwise: bank statements showing the amount held for 28 days in a row."], links: [L.RULE_SRC.money]},
+  "switch:family": {ask: "Whether your partner and children are applying with you, and the papers that show you're family.", get: ["Your marriage certificate and the children's birth certificates.", "Certificates registered in England and Wales can be ordered from the General Register Office."], links: [L.RULE_SRC.family, ["Order a birth or marriage certificate (General Register Office)", "https://www.gov.uk/order-copy-birth-death-marriage-certificate"]]},
+  history: {ask: "Whether you've ever overstayed, broken a visa condition, given false information or been refused a visa.", get: ["Answer below.", "To see what the Home Office holds, ask for your immigration records: a summary of your immigration history and 5 years of entry and exit records."], links: [SAR]},
+  crime: {ask: "Whether you've ever had a criminal conviction or caution, in the UK or abroad.", get: ["Answer below. The Home Office checks police records itself."], links: [L.RULE_SRC.suit]},
+  nhs: {ask: "Whether you owe the NHS £500 or more for hospital treatment.", get: ["Paying the Immigration Health Surcharge normally covers NHS hospital care; visitors who don't pay it can be charged.", "If a hospital ever sent you a bill, contact its overseas visitors team to check it's paid. A debt of £500 or more is added to your immigration record."], links: [["Paying an NHS debt", "https://www.gov.uk/guidance/paying-an-nhs-debt"]]},
+  match: {ask: "Whether what you typed agrees with your documents. A caseworker goes by the documents.", get: ["In Your details, tap “Use the document's” on anything flagged, or correct the document if Claude misread it."], links: []},
+  "ilr:sponsor": {ask: "A letter from your employer, dated within 3 months of applying, confirming they still need you, your job and your pay.", get: ["Ask HR for a letter on headed paper: your job title, occupation code, salary, start date, and that they still need you for the foreseeable future."], links: [L.RULE_SRC.ilrElig]},
+  "ilr:period": {ask: "Whether you've lived here long enough on the Skilled Worker route: 10 years, or 5 years if your salary or job qualifies.", get: ["Your Skilled Worker start date is on your first Skilled Worker eVisa.", "Your HMRC personal tax account shows your jobs and pay for the last 5 years."], links: [EVISA, PTA, ["Get proof of employment history (HMRC)", "https://www.gov.uk/get-proof-employment-history"]]},
+  "ilr:time": {ask: "Only time on the Skilled Worker route counts, not time as a dependant.", get: ["Your eVisa history shows each grant and its type."], links: [EVISA]},
+  "ilr:away": {ask: "No more than 180 whole days outside the UK in any 12 months.", get: ["Log each trip in Trips abroad below.", "Unsure of dates: ask the Home Office for your entry and exit records (5 years), and check passport stamps and old boarding passes."], links: [SAR]},
+  "ilr:salary": {ask: "Whether your pay meets the settlement threshold.", get: ["Payslips and P60s; your HMRC personal tax account shows each year's pay."], links: [PTA, L.RULE_SRC.ilrPay]},
+  "ilr:payproof": {ask: "Your latest payslip and the bank statement it's paid into, dated no more than 31 days before you apply.", get: ["Add them close to your application date: the app reminds you."], links: [L.RULE_SRC.swguide]},
+  liuk: {ask: "That you've passed the Life in the UK test.", get: ["Book only through GOV.UK (£50, at least 3 days ahead).", "A pass gives you a unique reference number: note it below. The Home Office uses it to check your pass."], links: [["Life in the UK test", "https://www.gov.uk/life-in-the-uk-test"]]},
+  "cit:ilr": {ask: "That you've held indefinite leave to remain for 12 months before applying.", get: ["The grant date is on your eVisa."], links: [EVISA]},
+  "cit:start": {ask: "That you were in the UK exactly 5 years before the day you apply.", get: ["Your trips list shows it; the Home Office's entry and exit records confirm it."], links: [SAR]},
+  "cit:away5": {ask: "No more than 450 days outside the UK in the 5 years before applying.", get: ["Log each trip below; check dates against your entry and exit records."], links: [SAR]},
+  "cit:away1": {ask: "No more than 90 days outside the UK in the last 12 months.", get: ["Log each trip below."], links: [SAR]},
+  breach: {ask: "Whether you've broken immigration law in the last 5 years (for example overstaying or working when you weren't allowed).", get: ["Answer below. If unsure, check your Home Office record first."], links: [SAR]},
+  character: {ask: "Good character: convictions or cautions, unpaid tax or government debts, and honesty with the Home Office.", get: ["Answer below. Make sure tax and any government debts are up to date."], links: [["Good character: nationality guidance", "https://www.gov.uk/government/publications/good-character-nationality-policy-guidance"]]},
+  referees: {ask: "Two referees who've known you for at least 3 years.", get: ["They can't be related to you or to each other. Guide AN sets out who can act as a referee."], links: [L.RULE_SRC.an]},
+  "cit:english": {ask: "English at B1 or higher, and a Life in the UK test pass.", get: ["The English evidence you used for ILR usually counts again.", "Note your Life in the UK reference number below."], links: [L.RULE_SRC.an]}
+};
+L.guideFor = (stage, key) => { const k = String(key).replace(/^suit-/, ""); return L.GUIDE[stage + ":" + k] || L.GUIDE[k] || null; };
+/* How each check is answered right on the check: Yes/No questions, and the details it needs. */
+L.ANSWERS = {
+  "switch:allowed": [{t: "select", path: "current.type", label: "Your current visa", opts: () => L.VISAS}],
+  "switch:valid": [{t: "date", path: "current.expires", label: "Your current visa ends"}, {t: "date", path: "job.applyOn", label: "Planning to apply on"}],
+  passport: [{t: "yn", path: "answers.idchanged", q: "Has your name, date of birth or nationality changed since your current visa was granted?"}],
+  "switch:cos": [{t: "date", path: "job.cosDate", label: "Certificate assigned on"}, {t: "text", path: "job.cosRef", label: "Reference (stays on this phone)"}],
+  "switch:sponsor": [{t: "yn", path: "answers.sponsor", q: "Is your employer on the register for the Skilled Worker route?", mirror: ["job.sponsorChecked", "today"]}],
+  "switch:job": [{t: "text", path: "job.soc", label: "Occupation code (4 digits)"}, {t: "yn", path: "answers.soc", q: "Is that code listed as eligible (Table 1, 2 or 3 of Appendix Skilled Occupations)?", mirror: ["job.socChecked", true], unless: v => L.HIGHER_SKILLED.includes(String(v.job.soc || ""))}],
+  "switch:salary": [{t: "number", path: "job.salary", label: "Yearly salary £"}, {t: "select", path: "job.scale", label: "Pay-scale level", opts: () => L.RATES_2312.map(([k, n, r]) => [k, n + " (" + L.money(r) + ")"]), when: v => String(v.job.soc || "") === "2312"}, {t: "number", path: "job.goingRate", label: "Going rate £", when: v => String(v.job.soc || "") !== "2312"}],
+  english: [{t: "select", path: "english.how", label: "How you prove it", opts: () => L.ENGLISH_HOW}, {t: "select", path: "english.level", label: "Level", opts: () => L.CEFR.map(x => [x, x])}],
+  "switch:family": [{t: "yn", path: "answers.partnerapplies", q: "Is your partner applying with you?", mirror: ["family.partner", true]}, {t: "number", path: "family.kids", label: "Children applying with you"}],
+  history: [{t: "yn", path: "answers.history", q: L.SUIT_Q[0][1]}],
+  crime: [{t: "yn", path: "answers.crime", q: L.SUIT_Q[1][1]}],
+  nhs: [{t: "yn", path: "answers.nhs", q: L.SUIT_Q[2][1]}],
+  "ilr:period": [{t: "date", path: "sw.start", label: "Skilled Worker visa started"}, {t: "number", path: "job.salary", label: "Yearly salary £"}, {t: "yn", path: "answers.table3", q: "Is your occupation code in Table 3 (public service, RQF 6 or above)?", mirror: ["job.table3", true], when: v => L.EDU_CODES.includes(String(v.job.soc || ""))}],
+  "ilr:sponsor": [], "ilr:away": [{t: "trip"}], "cit:away5": [{t: "trip"}], "cit:away1": [{t: "trip"}], "cit:start": [{t: "date", path: "cit.applyOn", label: "Planning to apply on"}, {t: "trip"}],
+  "cit:ilr": [{t: "date", path: "ilr.granted", label: "ILR granted on"}],
+  breach: [{t: "yn", path: "answers.breach", q: "Any breach of immigration law in the last 5 years?"}],
+  character: [{t: "yn", path: "answers.character", q: "Anything that could affect good character (convictions, cautions, unpaid tax or government debts)?"}],
+  referees: [{t: "yn", path: "answers.referees", q: "Have you chosen 2 referees who've known you 3 years or more?", mirror: ["cit.referees", true]}]
+};
+L.answersFor = (stage, key, v) => { const k = String(key).replace(/^suit-/, ""); return (L.ANSWERS[stage + ":" + k] || L.ANSWERS[k] || []).filter(a => (!a.when || a.when(v)) && !(a.unless && a.unless(v))); };
+L.getPath = (o, path) => path ? String(path).split(".").reduce((x, k) => x && x[k], o) : undefined;
+
+/* ---------- the drop box: files sent from a PC to the phone, end-to-end encrypted.
+   The phone makes an ECDH P-256 key pair and keeps the private half in its encrypted vault; the public half is published
+   in the page's storage (owner-only). The PC makes a one-off key pair per file, derives an AES-256-GCM key with HKDF-SHA256,
+   and stores only ciphertext. Only the phone can open it; it deletes the file once collected. */
+L.hex = u8 => Array.from(u8, b => b.toString(16).padStart(2, "0")).join("");
+L.b64e = u8 => { let t = ""; for (let i = 0; i < u8.length; i += 0x8000) t += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(t); };
+L.b64d = t => { const bin = atob(t), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u; };
+L.DROP_PART = 256 * 1024;                     // base64 characters per stored part
+L.DROP_MAX = 20 * 1024 * 1024;                // biggest file the PC sends
+L.DROP_TYPES = /^(application\/pdf|image\/(jpeg|png|webp))$/;
+const EC = {name: "ECDH", namedCurve: "P-256"}, enc8 = t => new TextEncoder().encode(t);
+const dropAes = async (priv, pub, salt) => {
+  const bits = await crypto.subtle.deriveBits({name: "ECDH", public: pub}, priv, 256);
+  const hk = await crypto.subtle.importKey("raw", bits, "HKDF", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey({name: "HKDF", hash: "SHA-256", salt, info: enc8("safe-keeping-drop-v1")}, hk, {name: "AES-GCM", length: 256}, false, ["encrypt", "decrypt"]);
+};
+L.dropKeys = async () => {
+  const k = await crypto.subtle.generateKey(EC, true, ["deriveBits"]);
+  return {id: L.hex(crypto.getRandomValues(new Uint8Array(12))), pub: await crypto.subtle.exportKey("jwk", k.publicKey), priv: await crypto.subtle.exportKey("jwk", k.privateKey), at: Date.now()};
+};
+L.dropSeal = async (pubJwk, keyId, bytes, meta) => {
+  const phone = await crypto.subtle.importKey("jwk", {kty: pubJwk.kty, crv: pubJwk.crv, x: pubJwk.x, y: pubJwk.y}, EC, false, []);
+  const eph = await crypto.subtle.generateKey(EC, true, ["deriveBits"]);
+  const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12)), miv = crypto.getRandomValues(new Uint8Array(12));
+  const id = L.hex(crypto.getRandomValues(new Uint8Array(12))), key = await dropAes(eph.privateKey, phone, salt), aad = x => enc8(keyId + ":" + id + x);
+  const ct = new Uint8Array(await crypto.subtle.encrypt({name: "AES-GCM", iv, additionalData: aad("")}, key, bytes));
+  const mct = new Uint8Array(await crypto.subtle.encrypt({name: "AES-GCM", iv: miv, additionalData: aad(":meta")}, key, enc8(JSON.stringify(meta))));
+  const e = await crypto.subtle.exportKey("jwk", eph.publicKey);
+  return {item: {v: 1, id, key: keyId, eph: {kty: e.kty, crv: e.crv, x: e.x, y: e.y}, salt: L.b64e(salt), iv: L.b64e(iv), miv: L.b64e(miv), meta: L.b64e(mct), size: ct.length, at: Date.now()}, ct};
+};
+L.dropOpen = async (privJwk, item, ct) => {
+  const priv = await crypto.subtle.importKey("jwk", privJwk, EC, false, ["deriveBits"]);
+  const eph = await crypto.subtle.importKey("jwk", item.eph, EC, false, []);
+  const key = await dropAes(priv, eph, L.b64d(item.salt)), aad = x => enc8(item.key + ":" + item.id + x);
+  const meta = JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name: "AES-GCM", iv: L.b64d(item.miv), additionalData: aad(":meta")}, key, L.b64d(item.meta))));
+  const bytes = new Uint8Array(await crypto.subtle.decrypt({name: "AES-GCM", iv: L.b64d(item.iv), additionalData: aad("")}, key, ct));
+  return {meta: {name: String(meta.name || "From your PC").slice(0, 120), type: L.DROP_TYPES.test(meta.type) ? meta.type : ""}, bytes};
+};
+
+/* ---------- the family's apps on this phone: what Safe Keeping holds for them, and what they say they need.
+   Forever Home (home buying), Golden Nest (budget) and DG20 Care (the car) each publish a short summary that Safe Keeping
+   reads through the phone (pinned signing keys both ways); Safe Keeping publishes its own (L.linkOut). */
+L.PEERS = [["foreverhome", "app.foreverhome", "Forever Home"], ["goldennest", "app.goldennest", "Golden Nest"], ["dg20care", "app.dg20care", "DG20 Care"]];
+L.isCarInsurance = d => d.kind === "insurance" && /\b(car|vehicle|motor|van|corolla|toyota|dg20)\b/i.test([d.about, d.title, d.summary].join(" "));
+L.linkOut = (ix, today) => {
+  const docs = ix.docs || [], items = L.pack(ix, today), sc = L.score(items), latest = f => docs.filter(f).sort((a, b) => (L.permEnd(b) || b.expires || b.date || "").localeCompare(L.permEnd(a) || a.expires || a.date || ""))[0];
+  const v = L.visa(ix), perm = latest(d => L.is(d, "permission") && L.whoOf(d) === "me"), settled = L.isDate(v.ilr.granted);
+  const mot = latest(d => d.kind === "mot"), ins = latest(L.isCarInsurance), slip = latest(d => d.kind === "payslip" && d.pay), st = latest(d => d.kind === "statement");
+  return {kind: "safe-keeping", v: 2, page: L.PAGE_VERSION, docs: docs.length,
+    pack: {ready: sc.ready, total: sc.total, missing: items.filter(i => !i.optional && !L.ready(i)).map(i => i.title), applyFrom: (ix.settings || {}).applyFrom || ""},
+    reside: settled ? {settled: true} : perm && L.permEnd(perm) ? {until: L.permEnd(perm), monthsLeft: L.monthsBetween(today, L.permEnd(perm))} : null,
+    car: {v5c: docs.some(d => d.kind === "v5c"), finance: docs.some(d => d.kind === "carfinance"), mot: mot && mot.expires ? mot.expires : "", insurance: ins && ins.expires ? ins.expires : "",
+      service: (latest(d => d.kind === "service") || {}).date || ""},
+    renewals: docs.filter(d => L.kind(d.kind).exp && L.isDate(d.expires) && d.expires >= today && L.kind(d.kind).cat !== "visa").sort((a, b) => a.expires.localeCompare(b.expires)).slice(0, 8)
+      .map(d => ({title: d.title, kind: d.kind, about: d.about || "", date: d.expires})),
+    pay: {payslip: slip ? slip.pay.payDate || slip.date || "" : "", statement: st ? (L.span(st)[1] || st.date || "") : ""},
+    due: L.allJobs(ix, today).filter(j => j.due <= today).length};
+};
+/* What each linked app says, matched against the documents here: lines to show, and jobs for the Dates list. */
+L.peerView = (ix, today) => {
+  const peers = ix.peers || {}, docs = ix.docs || [], out = [], latest = f => docs.filter(f).sort((a, b) => (b.expires || b.date || "").localeCompare(a.expires || a.date || ""))[0];
+  for (const [id, pkg, name] of L.PEERS) {
+    const p = peers[id] || {}, d = p.ok && p.data && typeof p.data === "object" ? p.data : null, lines = [], jobs = [];
+    const state = d ? "linked" : p.why === "missing" ? "missing" : p.why === "old" ? "old" : p.why ? "off" : "unknown";
+    const L1 = (level, text, act) => lines.push({level, text: String(text).slice(0, 240), act: act || null});
+    if (d && id === "foreverhome") {
+      const j = d.journey || {}, need = d.needs || {}, items = L.pack(ix, today), miss = items.filter(i => !i.optional && !L.ready(i)).map(i => i.title), sc = L.score(items);
+      if (j.total) L1("info", "Home journey: " + (j.done || 0) + " of " + j.total + " steps" + (j.next ? ". Next: " + j.next : ""));
+      const by = need.packBy === "now" ? today : L.isDate(need.packBy) ? need.packBy : "";
+      if (by) {
+        L1(miss.length ? (by <= L.addDays(today, 30) ? "red" : "amber") : "green", "Forever Home needs your mortgage pack " + (need.packBy === "now" ? "now" : "by " + L.fmt(by)) + (need.stage ? " (" + need.stage + ")" : "") + ": " + sc.ready + " of " + sc.total + " ready" + (miss.length ? ". Missing: " + miss.join(", ") : ""));
+        if (miss.length && by <= L.addDays(today, 45)) jobs.push({key: "peer:fh:pack:" + by, title: "Forever Home needs your mortgage pack" + (need.packBy === "now" ? " now" : ""), due: by <= today ? today : L.addDays(by, -14) < today ? today : L.addDays(by, -14), go: "pack", why: "Missing: " + miss.join(", ")});
+        const ym = by.slice(0, 7);
+        if (!(ix.settings || {}).applyFrom && need.packBy !== "now") L1("info", "Use " + L.fmt(by) + " as the month you'll apply for a mortgage?", {t: "applyFrom", val: ym});
+      }
+    }
+    if (d && id === "goldennest") {
+      const h = d.home || {}, r = d.readiness || {};
+      if (h.status || h.reaches) L1("info", "Home deposit: " + (h.status ? h.status : "") + (L.isDate(h.reaches) ? (h.status ? ", " : "") + "ready by " + L.fmt(h.reaches) : ""));
+      if (r.total) L1("info", "Money readiness: " + (r.done || 0) + " of " + r.total + " done");
+      if (L.isDate(h.reaches) && !(ix.settings || {}).applyFrom && !(peers.foreverhome && peers.foreverhome.ok)) L1("info", "Use " + L.fmt(h.reaches) + " as the month you'll apply for a mortgage?", {t: "applyFrom", val: h.reaches.slice(0, 7)});
+    }
+    if (d && id === "dg20care") {
+      const dt = d.dates || {}, car = d.car ? String(d.car) : "the car";
+      const mot = latest(x => x.kind === "mot"), ins = latest(L.isCarInsurance);
+      if (L.isDate(dt.mot)) {
+        if (!mot) { L1("amber", "MOT due " + L.fmt(dt.mot) + " (DG20 Care): no MOT certificate here yet. Add the current one."); }
+        else if (L.isDate(mot.expires) && mot.expires < dt.mot && dt.mot >= today) L1("amber", "DG20 Care says the MOT runs to " + L.fmt(dt.mot) + ", but the certificate here ends " + L.fmt(mot.expires) + ": add the newest one.");
+        else L1("green", "MOT certificate here" + (L.isDate(mot.expires) ? ", valid to " + L.fmt(mot.expires) : "") + ".");
+        if (dt.mot >= today && (!mot || !L.isDate(mot.expires) || mot.expires <= dt.mot)) jobs.push({key: "peer:dg:mot:" + dt.mot, title: "Add the new MOT certificate for " + car, due: L.addDays(dt.mot, 1), go: "docs", why: "DG20 Care says the MOT is due " + L.fmt(dt.mot)});
+      }
+      if (L.isDate(dt.insurance)) {
+        if (!ins) L1("amber", "Car insurance renews " + L.fmt(dt.insurance) + " (DG20 Care): no car insurance policy here yet. Add it.");
+        else if (L.isDate(ins.expires) && ins.expires < dt.insurance && dt.insurance >= today) L1("amber", "DG20 Care says the insurance runs to " + L.fmt(dt.insurance) + ", but the policy here ends " + L.fmt(ins.expires) + ": add the renewal.");
+        else L1("green", "Car insurance here" + (L.isDate(ins.expires) ? ", to " + L.fmt(ins.expires) : "") + ".");
+        if (dt.insurance >= today && (!ins || !L.isDate(ins.expires) || ins.expires <= dt.insurance)) jobs.push({key: "peer:dg:ins:" + dt.insurance, title: "Add the renewed car insurance policy", due: L.addDays(dt.insurance, 1), go: "docs", why: "DG20 Care says the insurance renews " + L.fmt(dt.insurance)});
+      }
+      if (!docs.some(x => x.kind === "v5c")) L1("amber", "Add the V5C logbook for " + car + ".");
+      if (L.isDate(dt.tax)) L1("info", "Road tax due " + L.fmt(dt.tax) + " (DG20 Care).");
+    }
+    out.push({id, pkg, name, state, at: p.at || 0, lines, jobs});
+  }
+  return out;
+};
 /* ============================================================== LOGIC-END */
 
 /* =============================================================== the page */
@@ -1349,7 +1527,7 @@ function fill(raw) {
   return ix;
 }
 function load() {
-  if (!HAS_APP) { S.mode = "browser"; S.ix = fill(null); S.loaded = true; S.note = ""; render(); return; }
+  if (!HAS_APP) { S.mode = "browser"; S.ix = fill(null); S.loaded = true; S.note = ""; render(); dropRefresh(); return; }
   S.mode = ON_PHONE_COPY ? "phone" : "app";
   S.lock = jget("lockState") || {locked: false, secure: true};
   S.locked = !!S.lock.locked;
@@ -1362,7 +1540,7 @@ function load() {
   else { try { S.ix = fill(raw ? JSON.parse(raw) : null); } catch (e) { S.ix = fill(null); S.note = "The list of documents couldn't be read. Restore a backup in Settings."; } }
   S.loaded = true;
   findOrphans();
-  render(); syncReminders(); linkPush(); offlineCopy();
+  render(); syncReminders(); linkPush(); offlineCopy(); dropSetup(); linkRead(true);
 }
 let saveT;
 function save(now) {
@@ -1395,12 +1573,38 @@ function linkPush() {
   if (!HAS_APP || !S.ix || typeof window.SafeApp.linkPut !== "function") return;
   clearTimeout(linkT);
   linkT = setTimeout(() => {
-    const t = L.today(), items = L.pack(S.ix, t), sc = L.score(items);
-    const exp = S.ix.docs.filter(d => L.kind(d.kind).exp && L.isDate(d.expires) && d.expires >= t).sort((a, b) => a.expires.localeCompare(b.expires)).slice(0, 5);
-    bridge("linkPut", JSON.stringify({kind: "safe-keeping", v: 1, page: L.PAGE_VERSION, docs: S.ix.docs.length,
-      pack: {ready: sc.ready, total: sc.total, missing: items.filter(i => !i.optional && !L.ready(i)).map(i => i.title)},
-      expiring: exp.map(d => ({title: d.title, date: d.expires})), due: L.allJobs(S.ix, t).filter(j => j.due <= t).length}));
+    const out = L.linkOut(S.ix, L.today());
+    out.expiring = out.renewals.slice(0, 5).map(r => ({title: r.title, date: r.date}));     // what version 1 readers look for
+    bridge("linkPut", JSON.stringify(out));
   }, 1200);
+}
+let linkReadAt = 0;
+function linkRead(force) {
+  if (!HAS_APP || S.mode === "browser" || !S.ix || S.locked || typeof window.SafeApp.linkGet !== "function") return;
+  if (!force && Date.now() - linkReadAt < 20000) return;
+  linkReadAt = Date.now();
+  const peers = Object.assign({}, S.ix.peers || {});
+  let changed = false;
+  for (const [id, pkg] of L.PEERS) {
+    let r = null;
+    try { r = JSON.parse(bridge("linkGet", pkg) || "null"); } catch (e) { r = null; }
+    if (!r) continue;
+    const prev = peers[id] || {}, data = r.ok && r.data && typeof r.data === "object" ? r.data : null;
+    const next = data ? {ok: true, data, at: Date.now()} : {ok: false, why: String(r.why || "error"), data: prev.data || null, at: prev.at || 0};
+    if (JSON.stringify(next.data) !== JSON.stringify(prev.data) || next.ok !== prev.ok || next.why !== prev.why) changed = true;
+    peers[id] = next;
+  }
+  if (changed) { S.ix.peers = peers; save(); render(); }
+}
+function peersCard(full) {
+  const pv = S.ix ? L.peerView(S.ix, L.today()) : [];
+  if (!full && !pv.some(p => p.state === "linked")) return "";
+  const words = {linked: "", missing: "Not on this phone", old: "Update it to link", off: "Not linked yet", unknown: "Not checked yet"};
+  return `<div class="card"><div class="row between"><h3>Your other apps</h3>${S.mode === "app" ? `<button class="link" data-act="linkread">Check again</button>` : ""}</div>
+    ${pv.map(p => `<div class="sec" style="gap:4px"><div class="row between"><b>${esc(p.name)}</b><span class="tag ${p.state === "linked" ? "ok" : "info"}">${p.state === "linked" ? "Linked" : esc(words[p.state])}</span></div>
+      ${p.lines.length ? p.lines.map(l => `<div class="flag ${l.level === "info" ? "" : esc(l.level)}"><i></i><span>${esc(l.text)}${l.act && l.act.t === "applyFrom" ? `<small><button class="link" data-applyfrom="${esc(l.act.val)}">Use it</button></small>` : ""}</span></div>`).join("")
+        : `<p class="small muted">${p.state === "linked" ? "Nothing it needs from here right now." : p.state === "old" ? "Its next update lets it share what it has and needs." : "Once it's installed and updated, it shares what it has and needs."}</p>`}</div>`).join("")}
+    <p class="hint">The apps share short summaries on this phone (who's linked is checked by each app's signing key). Documents never leave Safe Keeping this way.</p></div>`;
 }
 async function offlineCopy() {
   if (!HAS_APP || S.mode !== "app" || bridge("offlineVersion") === L.PAGE_VERSION) return;
@@ -1497,6 +1701,121 @@ async function pdfTexts(f, onPage, signal) {
     return out;
   } catch (e) { if (e && e.code === "cancelled") throw e; return null; }
   finally { if (doc) try { doc.destroy(); } catch (e) { /* ignore */ } }
+}
+
+/* =============================================================== the drop box: PC → phone */
+let DB = null, dbTried = false, dropWatch = null, collecting = false, dropNote = "";
+const dropUi = {msg: "", waiting: null, names: {}};
+async function getDb() {
+  if (DB || dbTried) return DB;
+  dbTried = true;
+  try { if (window.claude && typeof window.claude.use === "function") DB = await window.claude.use("db"); } catch (e) { DB = null; }
+  return DB;
+}
+const canIn = () => HAS_APP && typeof window.SafeApp.inBegin === "function";   // app 1.4.0 and later
+/* On the phone: make sure the PC can find this phone's public key, then collect anything waiting (and anything that arrives). */
+async function dropSetup() {
+  if (S.mode !== "app" || !S.ix || S.locked) return;
+  const db = await getDb();
+  if (!db || !S.ix) return;
+  try {
+    if (!S.ix.drop || !S.ix.drop.priv) { S.ix.drop = await L.dropKeys(); save(true); }
+    const ref = db.doc("drop/key"), snap = await ref.get(), d = snap.exists ? snap.data() : null;
+    if (!d || d.id !== S.ix.drop.id || !d.pub) await ref.set({id: S.ix.drop.id, pub: S.ix.drop.pub, at: Date.now()});   // this phone is the only writer of its key
+  } catch (e) { return; }
+  if (!dropWatch) try { dropWatch = db.collection("dropItems").onSnapshot(q => { if (q.docs && q.docs.length) collectDrops(); }, () => {}); } catch (e) {}
+  collectDrops();
+}
+async function dropDelete(db, x) {
+  for (let i = 0; i < (Number(x.parts) || 0); i++) try { await db.doc("dropParts/" + x.id + "-" + i).delete(); } catch (e) {}
+  try { await db.doc("dropItems/" + x.id).delete(); } catch (e) {}
+}
+async function collectDrops() {
+  if (collecting || S.mode !== "app" || !S.ix || !S.ix.drop || S.locked) return;
+  const db = await getDb();
+  if (!db) return;
+  collecting = true;
+  let n = 0, bad = 0;
+  try {
+    const q = await db.collection("dropItems").get();
+    const items = q.docs.map(d => d.data()).filter(x => x && x.id && /^[0-9a-f]{24}$/.test(x.id));
+    if (!items.length) { if (dropNote) { dropNote = ""; render(); } return; }
+    if (!canIn()) { dropNote = items.length + " file" + (items.length === 1 ? " from your PC is" : "s from your PC are") + " waiting. Update Safe Keeping (Settings › Update) to collect them."; render(); return; }
+    for (const x of items) {
+      if (!S.ix || S.locked) break;
+      try {
+        if (x.key !== S.ix.drop.id) throw {old: true};
+        const ct = new Uint8Array(Number(x.size) || 0);
+        let off = 0;
+        for (let i = 0; i < x.parts; i++) {
+          const p = await db.doc("dropParts/" + x.id + "-" + i).get();
+          if (!p.exists) throw {missing: true};
+          const u = L.b64d(String(p.data().d || ""));
+          if (off + u.length > ct.length) throw {};
+          ct.set(u, off); off += u.length;
+        }
+        if (off !== ct.length) throw {missing: true};
+        const {meta, bytes} = await L.dropOpen(S.ix.drop.priv, x, ct);
+        const h = bridge("inBegin");
+        if (!h) throw {};
+        for (let o = 0; o < bytes.length; o += 512 * 1024) if (!bridge("inPart", h, L.b64e(bytes.subarray(o, o + 512 * 1024)))) throw {};
+        if (!bridge("inEnd", h, meta.name, meta.type)) throw {};
+        n++;
+      } catch (e) {
+        if (e && e.missing && Date.now() - (Number(x.at) || 0) < 15 * 60 * 1000) continue;   // still arriving
+        bad++;
+      }
+      await dropDelete(db, x);
+    }
+  } catch (e) { /* try again next time */ }
+  finally { collecting = false; }
+  dropNote = "";
+  if (n) toast(n + " file" + (n === 1 ? "" : "s") + " from your PC arrived. File " + (n === 1 ? "it" : "them") + " below.");
+  if (bad) toast(bad + " file" + (bad === 1 ? "" : "s") + " from your PC couldn't be opened (sent to an older key, or damaged), so " + (bad === 1 ? "it was" : "they were") + " removed. Send again.");
+}
+/* On the PC: lock each file with the phone's key and leave it in the page's storage for the phone. */
+async function dropRefresh() {
+  const db = await getDb();
+  if (!db) return;
+  try { const q = await db.collection("dropItems").get(); dropUi.waiting = q.docs.map(d => d.data()).filter(x => x && x.id).sort((a, b) => (a.at || 0) - (b.at || 0)); }
+  catch (e) { dropUi.waiting = null; }
+  render();
+}
+function dropMsg(t) { dropUi.msg = t; const el = $("#dropMsg"); if (el) el.textContent = t; else render(); }
+async function sendDrop(files) {
+  const db = await getDb();
+  if (!db) { dropMsg("Sign in to Claude in this browser to send files to your phone."); return; }
+  let key = null;
+  try { const k = await db.doc("drop/key").get(); key = k.exists ? k.data() : null; } catch (e) {}
+  if (!key || !key.pub || !key.id) { dropMsg("Open Safe Keeping on your phone once, connected to Claude, so this page can get your phone's key. Then try again."); return; }
+  let sent = 0;
+  const fails = [];
+  for (const f of files) {
+    if (f.size > L.DROP_MAX) { fails.push(f.name + " is over 20 MB"); continue; }
+    if (!L.DROP_TYPES.test(f.type)) { fails.push(f.name + " isn't a PDF, JPG or PNG"); continue; }
+    try {
+      dropMsg("Locking " + f.name + " with your phone's key…");
+      const {item, ct} = await L.dropSeal(key.pub, key.id, new Uint8Array(await f.arrayBuffer()), {name: f.name, type: f.type});
+      const b64 = L.b64e(ct), parts = Math.max(1, Math.ceil(b64.length / L.DROP_PART));
+      item.parts = parts;
+      for (let i = 0; i < parts; i++) {
+        dropMsg("Sending " + f.name + ": " + Math.round(100 * i / parts) + "%");
+        await db.doc("dropParts/" + item.id + "-" + i).set({d: b64.slice(i * L.DROP_PART, (i + 1) * L.DROP_PART), i});
+      }
+      await db.doc("dropItems/" + item.id).set(item);     // last, so the phone only ever sees whole files
+      dropUi.names[item.id] = f.name;
+      sent++;
+    } catch (e) { fails.push(f.name + " couldn't be sent" + (e && e.message ? " (" + e.message + ")" : "")); }
+  }
+  dropMsg((sent ? sent + " file" + (sent === 1 ? "" : "s") + " sent. Open Safe Keeping on your phone to collect " + (sent === 1 ? "it" : "them") + "." : "Nothing was sent.") + (fails.length ? " " + fails.join("; ") + "." : ""));
+  dropRefresh();
+}
+async function dropClear() {
+  const db = await getDb();
+  if (!db || !dropUi.waiting) return;
+  for (const x of dropUi.waiting) await dropDelete(db, x);
+  dropMsg("Removed. Nothing is waiting for your phone.");
+  dropRefresh();
 }
 
 /* =============================================================== Claude reads a whole document */
@@ -1756,12 +2075,20 @@ function draw() {
   else if (!S.ix) html = vSettings();
   else html = ({home: vHome, docs: openId ? vDoc : vDocs, pack: vPack, visa: vVisa, dates: vDates, settings: vSettings, new: vNew}[view] || vHome)();
   const keep = document.activeElement && document.activeElement.id && m.contains(document.activeElement) ? document.activeElement.id : null;
-  m.innerHTML = `<div class="view">${S.note ? `<div class="notice warn">${esc(S.note)}</div>` : ""}${S.mode === "browser" ? browserNote() : ""}${html}</div>`;
+  m.innerHTML = `<div class="view">${S.note ? `<div class="notice warn">${esc(S.note)}</div>` : ""}${dropNote && S.mode === "app" ? `<div class="notice warn">${esc(dropNote)}</div>` : ""}${S.mode === "browser" ? browserNote() : html}</div>`;
+  const fab = $("#addFab"); if (fab) fab.hidden = S.mode === "browser";
   bind(m);
   if (keep && document.getElementById(keep)) { const el = document.getElementById(keep); el.focus(); if (el.setSelectionRange && /text|search/.test(el.type)) { const n = el.value.length; try { el.setSelectionRange(n, n); } catch (e) {} } }
   lazyImages(m);
 }
-const browserNote = () => `<div class="notice info"><b>Safe Keeping lives on your phone.</b> Your documents are kept encrypted in the Safe Keeping Android app, never in Claude or online, so there's nothing to show here. Open the app on your phone to use it.</div>`;
+const browserNote = () => `<div class="notice info"><b>Safe Keeping lives on your phone.</b> Your documents are kept encrypted in the Safe Keeping Android app, so they don't show here. You can send documents from this computer to the phone.</div>
+  <div class="card" id="dropCard"><h3>Send documents to your phone</h3>
+    <p class="small muted">Each file is locked with your phone's own key before it leaves this computer, so only your phone can open it. It waits, encrypted, in this page's storage until Safe Keeping on your phone collects it, then it's deleted. PDF, JPG or PNG, up to 20 MB each. You can also drop files here.</p>
+    <label class="btn primary"><input type="file" id="dropPick" multiple accept="application/pdf,image/jpeg,image/png,image/webp" hidden><svg class="ic"><use href="#i-plus"/></svg>Choose files</label>
+    <p class="small" id="dropMsg" aria-live="polite">${esc(dropUi.msg)}</p>
+    ${dropUi.waiting && dropUi.waiting.length ? `<div class="sec"><b class="small">Waiting for your phone</b>${dropUi.waiting.map(x => `<div class="row between small"><span>${esc(dropUi.names[x.id] || "A file (name locked)")}</span><span class="muted">${esc(new Date(x.at || 0).toLocaleString("en-GB", {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"}))}</span></div>`).join("")}
+      <p class="hint">Open Safe Keeping on your phone, connected to Claude: it collects them by itself.</p><button class="btn small quiet" data-act="dropclear">Remove them</button></div>` : ""}
+  </div>`;
 function vLocked() {
   return `<div class="card" style="align-items:center;text-align:center;padding:28px 16px"><svg class="ic" style="width:40px;height:40px;color:var(--accent-text)"><use href="#i-lock"/></svg>
     <h3>Safe Keeping is locked</h3><p class="small muted">Unlock it with your phone's fingerprint, face or PIN.</p>
@@ -1802,6 +2129,7 @@ function vHome() {
     <p class="small muted">${next ? esc(next.title) + ": " + esc(STATUS[next.status][1].toLowerCase()) + "." : "Everything a lender usually asks for is on file and in date."}${ix.settings.applyFrom ? " Applying from " + esc(L.monthName(ix.settings.applyFrom)) + "." : ""}</p>
     <div class="row"><button class="btn small primary" data-go="pack">Open the pack</button></div></div></section>
   ${visaCard()}
+  ${peersCard(false)}
   ${checks.length ? `<div class="notice bad row between"><span><b>${checks.length} thing${checks.length === 1 ? "" : "s"} a lender may worry about</b> on your recent statements.</span><button class="btn small" data-go="pack">See</button></div>` : ""}
   <section class="sec"><div class="sec-h"><h2>Needs you</h2><button class="link" data-go="dates">All dates</button></div>
     ${due.length ? `<div class="card">${due.slice(0, 5).map(jobRow).join("")}${due.length > 5 ? `<button class="link" data-go="dates">${due.length - 5} more</button>` : ""}</div>` : `<div class="empty">Nothing due. Reminders come back every evening until each job is done.</div>`}</section>
@@ -2050,6 +2378,7 @@ function vSettings() {
   const [me, p2] = ix ? L.people(ix) : [{}, {}];
   const files = ix ? ix.docs.reduce((s, d) => s + d.files.length, 0) : 0;
   return `<section class="sec"><div class="sec-h"><h2>Settings</h2></div>
+    ${ix && S.mode !== "browser" ? peersCard(true) : ""}
     ${ix ? `<div class="card"><h3>People</h3>
       <div class="grid2"><label class="f">Your first name<input type="text" id="nMe" value="${esc(me.name || "")}"></label><label class="f">Partner's first name<input type="text" id="nP2" value="${esc(p2.name || "")}"></label></div>
       <p class="hint">Used to tell whose document is whose, and kept only on this phone.</p></div>` : ""}
@@ -2080,12 +2409,29 @@ function vSettings() {
 /* ---------- visa and settlement */
 let visaStage = null, trip = {out: "", back: "", where: "", why: ""};
 const STAGES = [["switch", "Skilled Worker switch"], ["ilr", "ILR"], ["cit", "Citizenship"]];
-function ruleRow(c) {
-  const ok = c.status === "go", ds = c.docs.map(id => S.ix.docs.find(x => x.id === id)).filter(Boolean);
+function answerCtl(a, v) {
+  const val = L.getPath(v, a.path);
+  if (a.t === "yn") return `<div class="yn"><span>${esc(a.q)}</span><div class="seg2">${[["yes", "Yes"], ["no", "No"]].map(([k, n]) => `<button class="${val === k ? "on" : ""}" data-vyn="${esc(a.path)}" data-val="${k}"${a.mirror ? ` data-mirror="${esc(a.mirror[0])}" data-mval="${esc(a.mirror[1])}"` : ""} aria-pressed="${val === k}">${n}</button>`).join("")}</div></div>`;
+  if (a.t === "select") return sel(a.label, a.path, a.opts(), val);
+  if (a.t === "trip") return `<button class="btn small quiet" data-act="gotrips">Add or check trips abroad</button>`;
+  return fld(a.label, a.path, a.t === "text" ? "text" : a.t, val);
+}
+function ruleRow(c, st) {
+  const ok = c.status === "go", ds = c.docs.map(id => S.ix.docs.find(x => x.id === id)).filter(Boolean), v = L.visa(S.ix);
+  const g = L.guideFor(st, c.key), ans = L.answersFor(st, c.key, v), nk = st + ":" + c.key, note = ((S.ix.visa || {}).notes || {})[nk] || "";
+  const ctl = ans.length ? `<div class="answers">${ans.map(a => answerCtl(a, v)).join("")}</div>` : "";
   return `<div class="item"><span class="st ${ok ? "ok" : "missing"}"><svg class="ic"><use href="#${ok ? "i-check" : "i-x"}"/></svg></span><div>
     <div class="row between" style="flex-wrap:nowrap;align-items:flex-start"><b>${esc(c.title)}</b><span class="tag ${ok ? "ok" : "bad"}">${ok ? "Go" : "No"}</span></div>
     <p class="d">${esc(c.why)}</p>
     ${ds.length ? `<div class="chips">${ds.map(x => `<button class="chip" data-open="${esc(x.id)}">${esc(x.title)}</button>`).join("")}</div>` : ""}
+    ${!ok ? ctl : ""}
+    ${note ? `<p class="small"><b>Your note:</b> ${esc(note)}</p>` : ""}
+    <details class="rule"${!ok && g && !ans.length ? " open" : ""}><summary>${ok ? "Change your answer, notes or ask" : "How to get this, notes or ask"}</summary>
+      ${ok ? ctl : ""}
+      ${g ? `<p><b>What it asks.</b> ${esc(g.ask)}</p>${g.get.length ? `<ol class="steps">${g.get.map(x => `<li>${esc(x)}</li>`).join("")}</ol>` : ""}${g.links.map(x => `<p><button class="link" data-url="${esc(x[1])}">${esc(x[0])}</button></p>`).join("")}` : ""}
+      <label class="f">Your note<textarea rows="2" data-vnote="${esc(nk)}" placeholder="Anything to remember: a reference number, who you asked, what's pending">${esc(note)}</textarea></label>
+      ${S.mode === "app" ? `<button class="btn small" data-ask="${esc(nk)}"><svg class="ic"><use href="#i-spark"/></svg>Ask about this</button>` : ""}
+    </details>
     <details class="rule"><summary>The rule</summary><p>${esc(c.rule)}</p><p><button class="link" data-url="${esc(c.src[1])}">${esc(c.src[0])}</button></p>${(c.srcs || []).map(x => `<p><button class="link" data-url="${esc(x[1])}">${esc(x[0])}</button></p>`).join("")}${c.link && c.link !== c.src[1] ? `<p><button class="link" data-url="${esc(c.link)}">Open the list</button></p>` : ""}<p class="hint">Checked ${esc(L.fmt(L.VISA_CHECKED))}</p></details>
   </div></div>`;
 }
@@ -2139,7 +2485,7 @@ function detailsCard(st, v) {
 function tripsCard(v) {
   const t = L.today(), trips = v.trips.slice().sort((a, b) => b.out.localeCompare(a.out));
   const w = L.worst12(v.trips, "1900-01-01", "2999-12-31"), y1 = L.awayDays(v.trips, L.addMonths(t, -12), t), y5 = L.awayDays(v.trips, L.addYears(t, -5), t);
-  return `<div class="card"><div class="row between"><h3>Trips abroad</h3>${trips.length ? `<button class="link" data-act="copytrips">Copy the list</button>` : ""}</div>
+  return `<div class="card" id="trips"><div class="row between"><h3>Trips abroad</h3>${trips.length ? `<button class="link" data-act="copytrips">Copy the list</button>` : ""}</div>
     <div class="kpis"><div class="kpi"><b class="num ${w.days > 180 ? "late" : ""}">${w.days}</b><span>most days in any 12 months (ILR limit 180)</span></div>
       <div class="kpi"><b class="num">${y1}</b><span>days in the last 12 months (citizenship limit 90)</span></div>
       <div class="kpi"><b class="num">${y5}</b><span>days in the last 5 years (citizenship limit 450)</span></div>
@@ -2166,7 +2512,7 @@ function vVisa() {
     ${key.length ? `<div class="card"><dl class="facts">${key.map(([a, b]) => `<dt>${esc(a)}</dt><dd>${esc(b)}</dd>`).join("")}</dl></div>` : ""}
     ${bundleCard(st, sections)}
     <div class="card"><div class="row between"><h3>The checks</h3><span class="small muted">${go} of ${checks.length} Go</span></div>
-      ${["validity", "suitability", "eligibility", "evidence", "dependants"].map(tp => { const cs = checks.filter(c => c.type === tp); return cs.length ? `<div class="sec" style="gap:0"><b class="small muted" style="margin-top:8px">${esc({validity: "Validity: is it a valid application?", suitability: "Suitability", eligibility: "Eligibility", evidence: "Evidence", dependants: "Your partner and children"}[tp])}</b>${cs.map(ruleRow).join("")}</div>` : ""; }).join("")}</div>
+      ${["validity", "suitability", "eligibility", "evidence", "dependants"].map(tp => { const cs = checks.filter(c => c.type === tp); return cs.length ? `<div class="sec" style="gap:0"><b class="small muted" style="margin-top:8px">${esc({validity: "Validity: is it a valid application?", suitability: "Suitability", eligibility: "Eligibility", evidence: "Evidence", dependants: "Your partner and children"}[tp])}</b>${cs.map(c => ruleRow(c, st)).join("")}</div>` : ""; }).join("")}</div>
     ${detailsCard(st, v)}
     ${tripsCard(v)}
     <p class="hint">Rules checked on ${esc(L.fmt(L.VISA_CHECKED))} against the GOV.UK pages and Immigration Rules each check links to. Rules change, so the checks need updating when they do.</p>
@@ -2184,6 +2530,13 @@ function bindVisa(m) {
   $$("[data-v]", m).forEach(el => el.onchange = () => { const p = el.dataset.v; let val = el.value.trim(); if (el.type === "number") val = L.num(val); if (el.type === "date" && val && !L.isDate(val)) val = ""; if (p === "job.soc") val = val.replace(/\D/g, "").slice(0, 4); setV(p, val); });
   $$("[data-vb]", m).forEach(el => el.onchange = () => setV(el.dataset.vb, el.checked ? (el.dataset.dated ? L.today() : true) : ""));
   $$("[data-usedoc]", m).forEach(b => b.onclick = () => { setV(b.dataset.usedoc, ""); toast("Using what your document says"); });
+  $$("[data-vyn]", m).forEach(b => b.onclick = () => {
+    const mp = b.dataset.mirror, mv = b.dataset.mval;
+    if (mp) setV(mp, b.dataset.val === "yes" ? (mv === "today" ? L.today() : true) : "");
+    setV(b.dataset.vyn, b.dataset.val);
+  });
+  $$("[data-vnote]", m).forEach(el => el.onchange = () => { const v = Object.assign({}, S.ix.visa || {}); v.notes = Object.assign({}, v.notes || {}, {[el.dataset.vnote]: el.value.trim().slice(0, 1000)}); if (!v.notes[el.dataset.vnote]) delete v.notes[el.dataset.vnote]; S.ix.visa = v; save(); render(); });
+  $$("[data-ask]", m).forEach(b => b.onclick = () => askSheet(b.dataset.ask));
   $$("[data-deltrip]", m).forEach(b => b.onclick = () => { const v = Object.assign({}, S.ix.visa || {}); v.trips = L.visa(S.ix).trips.filter(x => x.id !== b.dataset.deltrip); S.ix.visa = v; save(); render(); toast("Trip removed"); });
   const keep = (id, k) => { const el = $("#" + id, m); if (el) el.oninput = () => { trip[k] = el.value; }; };
   keep("tOut", "out"); keep("tBack", "back"); keep("tWhere", "where"); keep("tWhy", "why");
@@ -2213,6 +2566,7 @@ function reviewPrompt(stage, checks, sections, pics, on, docsText) {
     v.sw.start && "Skilled Worker permission from " + v.sw.start + (v.sw.expires ? " to " + v.sw.expires : ""), v.ilr.granted && "ILR granted " + v.ilr.granted,
     "Trips abroad logged: " + v.trips.length + "; most whole days abroad in any 12 months: " + w.days,
     Object.keys(v.from).length && "Taken from the applicant's documents (not typed): " + Object.keys(v.from).map(p => L.FACT_NAMES[p] + " from the " + v.from[p].title).join("; "),
+    Object.keys((S.ix.visa || {}).notes || {}).some(k => k.startsWith(stage + ":")) && "The applicant's own notes on the checks: " + Object.entries(S.ix.visa.notes).filter(([k]) => k.startsWith(stage + ":")).map(([k, t]) => k.split(":")[1] + ": " + L.scrub(t)).join("; "),
     v.clash.length && "Where the applicant's typed details disagree with a document: " + v.clash.map(x => L.FACT_NAMES[x.path] + " typed " + L.factValue(x.path, x.typed) + ", the " + x.title + " says " + L.factValue(x.path, x.value)).join("; "),
     ...L.SUIT_Q.map(([k, q]) => v.answers[k] && q + " " + v.answers[k]), v.answers.breach && "Breach of immigration law in 5 years: " + v.answers.breach, v.answers.character && "Anything affecting good character: " + v.answers.character
   ].filter(Boolean);
@@ -2237,6 +2591,41 @@ ${pics.map((p, i) => "Image " + (i + 1) + ": " + p).join("\n") || "none"}
 
 Answer with ONLY this JSON:
 {"decision": "grant"|"refuse"|"invalid"|"request"|"early", "headline": the one sentence you'd write on the file, "findings": [{"area": "validity"|"suitability"|"eligibility"|"evidence", "requirement": short name, "outcome": "met"|"not met"|"needs evidence", "reason": one or two sentences}], "requests": [each piece of evidence you'd ask for], "documentIssues": [{"document": its name, "issue": short, "level": "red"|"amber"}], "confidence": "high"|"medium"|"low"}`;
+}
+/* Ask Claude about one check: the rule, the official guidance and the applicant's own details go with the question. */
+function askSheet(nk) {
+  const [stage, key] = nk.split(":"), t = L.today(), c = L.visaChecks(S.ix, stage, t).find(x => x.key === key);
+  if (!c) return;
+  const g = L.guideFor(stage, key), v = L.visa(S.ix), route = {switch: "a Skilled Worker visa, switching from inside the UK", ilr: "indefinite leave to remain on the Skilled Worker route", cit: "British citizenship by naturalisation"}[stage];
+  const d = sheet(`<div class="sheet-h"><h2>${esc(c.title)}</h2><button class="iconbtn" data-close aria-label="Close"><svg class="ic"><use href="#i-x"/></svg></button></div>
+    <p class="small muted">Ask anything about this requirement. Claude answers from the rule as written and the official guidance, with your details from this app.</p>
+    <label class="f">Your question<textarea id="askQ" rows="3" placeholder="For example: which document proves this, and where do I get it?"></textarea></label>
+    <button class="btn primary wide" id="askGo">Ask</button><p id="askA" class="answer"></p>`);
+  const close = $("[data-close]", d); if (close) close.onclick = closeSheet;
+  let ctl = null;
+  $("#askGo", d).onclick = async () => {
+    const q = ($("#askQ", d).value || "").trim(), out = $("#askA", d);
+    if (!q) { toast("Type your question"); return; }
+    const sample = await getSample();
+    if (!sample) { toast("Claude isn't available here right now"); return; }
+    if (ctl) ctl.abort();
+    ctl = new AbortController();
+    out.textContent = "Thinking…";
+    const facts = Object.keys(L.FACT_NAMES).map(p => { const x = L.getPath(v, p); return x ? L.FACT_NAMES[p] + ": " + L.factValue(p, x) + (v.from[p] ? " (from the " + v.from[p].title + ")" : "") : ""; }).filter(Boolean);
+    const prompt = `You answer one question about one requirement of a UK immigration application, for the applicant himself. He has said he doesn't want to be sent to an immigration adviser: he wants the rule as written, matched to his situation, and he'll decide himself whether to get advice. Today is ${t}.
+The application: ${route}.
+The requirement: ${c.title}. The app's check says ${c.status === "go" ? "Go" : "No"}: ${c.why}
+The rule: ${c.rule}
+Sources: ${[c.src].concat(c.srcs || []).filter(Boolean).map(x => x[0] + " " + x[1]).join("; ")}
+${g ? "What it asks: " + g.ask + "\nHow to get the evidence: " + g.get.join(" ") + "\nOfficial services: " + g.links.map(x => x[0] + " " + x[1]).join("; ") : ""}
+His details in the app: ${facts.join("; ") || "none yet"}${(((S.ix.visa || {}).notes || {})[nk]) ? "\nHis note on this check: " + L.scrub(S.ix.visa.notes[nk]) : ""}
+Documents he has on file for it: ${c.docs.map(id => (S.ix.docs.find(x => x.id === id) || {}).title).filter(Boolean).join(", ") || "none"}
+Answer in plain sentences, under 220 words: what the requirement asks, whether his details meet it (say what's missing if anything), exactly which evidence proves it, and where to get it, naming the official GOV.UK service or body. If the answer depends on something not given here, say what. Don't invent rules, figures or links: use only what's above, or say you're not sure. Never ask for or repeat reference, passport or account numbers.
+His question: ${q.slice(0, 1500)}`;
+    try { const res = await sample(prompt, {modelTier: "default", cache: false, signal: ctl.signal, onText: ({text}) => { out.textContent = text; }}); if (res && res.text) out.textContent = res.text; }
+    catch (e) { if (e && e.code !== "cancelled") out.textContent = (e && e.text ? e.text + "\n\n" : "") + claudeErr(e); }
+  };
+  d.onclose = () => { if (ctl) ctl.abort(); };
 }
 let reviewing = false;
 function choiceSheet(title, text, choices) {
@@ -2371,6 +2760,9 @@ function deleteCopies(at) {
 /* =============================================================== actions */
 function bind(m) {
   $$("[data-go]", m).forEach(b => b.onclick = () => { if (b.dataset.vstage) visaStage = b.dataset.vstage; go(b.dataset.go); });
+  $$("[data-applyfrom]", m).forEach(b => b.onclick = () => { S.ix.settings = Object.assign({}, S.ix.settings || {}, {applyFrom: b.dataset.applyfrom}); save(true); render(); toast("Mortgage month set to " + L.fmt(b.dataset.applyfrom + "-01").replace(/^1 /, "")); });
+  const dp = $("#dropPick", m); if (dp) dp.onchange = () => { const fs = Array.from(dp.files || []); dp.value = ""; if (fs.length) sendDrop(fs); };
+  const dc = $("#dropCard", m); if (dc) { dc.ondragover = e => { e.preventDefault(); dc.classList.add("over"); }; dc.ondragleave = () => dc.classList.remove("over"); dc.ondrop = e => { e.preventDefault(); dc.classList.remove("over"); const fs = Array.from((e.dataTransfer && e.dataTransfer.files) || []); if (fs.length) sendDrop(fs); }; }
   $$("[data-open]", m).forEach(b => b.onclick = () => {
     if (picking && view === "docs" && !openId && b.classList.contains("doc")) { const id = b.dataset.open; picked.has(id) ? picked.delete(id) : picked.add(id); render(); return; }
     openId = b.dataset.open; zoom = false; allPages = false; if (view !== "docs") go("docs"); else show("docs");
@@ -2457,6 +2849,9 @@ async function act(a, el) {
     }
     catch (e) { toast(claudeErr(e)); render(); }
   }
+  else if (a === "dropclear") dropClear();
+  else if (a === "linkread") { linkRead(true); toast("Checked your other apps"); }
+  else if (a === "gotrips") { const c = $("#trips"); if (c) c.scrollIntoView({block: "start", behavior: "smooth"}); }
   else if (a === "stopread") { if (job) { job.ctl.abort(); jobStep("Stopping…"); } }
   else if (a === "read") {
     const g = ix.pending[0]; if (!g) return;
@@ -2676,6 +3071,7 @@ function handleNative(ev) {
     else bridge("finish");
   }
   else if (ev.t === "resume" || ev.t === "notify") {
+    collectDrops(); linkRead();
     try { upd = JSON.parse(bridge("updateState") || "null"); } catch (e) {}
     S.lock = jget("lockState") || S.lock;
     if (S.lock && S.lock.locked && !S.locked) handleNative({t: "locked"});

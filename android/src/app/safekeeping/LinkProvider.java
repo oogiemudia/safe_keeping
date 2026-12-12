@@ -17,7 +17,7 @@ import java.io.FileOutputStream;
 import java.security.MessageDigest;
 
 /**
- * A short summary for the family's other apps on this phone (Forever Home and Golden Nest), and nothing else: how
+ * A short summary for the family's other apps on this phone (Forever Home, Golden Nest and DG20 Care), and nothing else: how
  * many documents, how much of the mortgage pack is ready and what's missing, the next things to expire, how many
  * jobs are due. Never a document or a figure from one. Every call checks the caller is one of those apps, signed
  * with that app's own key. Read with ContentResolver.call("content://app.safekeeping.link", "get").
@@ -28,7 +28,10 @@ public class LinkProvider extends ContentProvider {
     static final String[][] PEERS = {
         {"app.foreverhome", "289d8b28ce92732d7df39aea21b6b0e9d9221e852b286cf78dabc52b2e3a58af"},
         {"app.goldennest", "69c5d9905dbb16cfedd58abff4c44192a46ec5f76fea97f6abb10567a337447a"},
+        {"app.dg20care", "d39f86ec179aee0ac6b199046517b40215ecfaf95c35e12aa57aa808876c1244"},
     };
+    /** package → the authority of its own link provider */
+    static final String[][] AUTH = {{"app.foreverhome", "app.foreverhome.link"}, {"app.goldennest", "app.goldennest.link"}, {"app.dg20care", "app.dg20care.link"}};
 
     @Override public boolean onCreate() { return true; }
 

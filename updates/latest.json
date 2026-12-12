@@ -1,9 +1,9 @@
 {
-  "versionCode": 5,
-  "versionName": "1.3.1",
-  "apk": "https://raw.githubusercontent.com/oogiemudia/safe_keeping/main/updates/safe-keeping-1.3.1.apk",
-  "sha256": "71f7f322c120b26f09d7d263fb3e1305cf2d56c190bc8a6657ee0067926bd484",
-  "size": 164852,
+  "versionCode": 6,
+  "versionName": "1.4.0",
+  "apk": "https://raw.githubusercontent.com/oogiemudia/safe_keeping/main/updates/safe-keeping-1.4.0.apk",
+  "sha256": "a49c840b89970b3816ea0cc959391d81b207dd1e049287ca898c68dbe58876c0",
+  "size": 185332,
   "minSdk": 24,
-  "notes": "Claude reads every page of long documents (up to hundreds of pages): a PDF's own text is read on the phone and sent in parts, scans go a few pictures at a time, and progress is kept if it stops. The screen stays on while it reads. Pages can be viewed 20 at a time."
+  "notes": "Send documents from your PC (end-to-end encrypted drop box), and Safe Keeping now talks with Forever Home, Golden Nest and DG20 Care: it shares what you have and checks what they need."
 }

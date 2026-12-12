@@ -54,6 +54,18 @@ def household():
     return {"v": 1, "docs": docs, "visa": visa, "jobs": [{"id": "j1", "title": HOSTILE, "due": "2026-12-01", "every": ""}], "done": {}, "mute": {}, "pending": [], "backupAt": 0,
             "settings": {"remindTime": "19:00", "applyFrom": "2027-06", "people": [{"id": "me", "name": "Sam", "mortgage": True}, {"id": "p2", "name": HOSTILE, "mortgage": False}]}}
 
+DBMOCK = r"""
+(() => {
+  const store = window.__dbSeed || {}, subs = [];
+  window.__dbStore = store;
+  const snap = p => ({exists: Object.prototype.hasOwnProperty.call(store, p), data: () => store[p], metadata: {fromCache: false}, id: p.split("/").pop()});
+  const coll = c => Object.keys(store).filter(k => k.split("/").length === 2 && k.startsWith(c + "/")).map(snap);
+  const fire = () => subs.forEach(([c, fn]) => setTimeout(() => fn({docs: coll(c)}), 0));
+  window.__db = {doc: p => ({get: async () => snap(p), set: async d => { store[p] = JSON.parse(JSON.stringify(d)); fire(); }, delete: async () => { delete store[p]; fire(); }}),
+    collection: c => ({get: async () => ({docs: coll(c)}), onSnapshot: fn => { subs.push([c, fn]); setTimeout(() => fn({docs: coll(c)}), 0); return () => {}; }})};
+})();
+"""
+PCMOCK = r"""window.claude = {use: async n => n === "db" ? window.__db : null};"""
 MOCK = r"""
 (() => {
   const q = [], log = [];
@@ -63,6 +75,7 @@ MOCK = r"""
   const BYTES = {"%LONGFID%": un("%LONG%"), "%SCANFID%": un("%SCAN%")}, COUNT = {"%LONGFID%": 200, "%SCANFID%": 30};
   window.__ai = [];
   window.__calls = log;
+  window.__index = () => index;
   const push = e => q.push(e);
   window.__push = push;
   window.SafeApp = {
@@ -77,6 +90,9 @@ MOCK = r"""
     setReminders: s => { window.__rem = JSON.parse(s); },
     notificationsAllowed: () => true, updateState: () => JSON.stringify({status: "Up to date (version 1.0.0)", allowed: true, quiet: true}),
     offlineVersion: () => "x", linkPut: s => { window.__link = JSON.parse(s); return true; },
+    linkGet: pkg => JSON.stringify((window.__peers || {})[pkg] || {ok: false, why: "missing"}),
+    inBegin: () => { window.__inLen = 0; return "h1"; }, inPart: (h, b) => { window.__inLen += atob(b).length; return true; },
+    inEnd: (h, name, mime) => { window.__inName = name; push({t: "incoming", from: "pc", items: [{fid: "%032x".replace("%032x", "0".repeat(29) + "777"), mime: mime || "application/pdf", name, pages: 1, size: window.__inLen}]}); return true; },
     pages: (req, fids, maxPx, maxPages) => window.SafeApp.pagesFrom(req, fids, maxPx, maxPages, 0),
     pagesFrom: (req, fids, maxPx, maxPages, from) => { const f = JSON.parse(fids)[0], total = COUNT[f] || 2, k = Math.max(0, Math.min(maxPages, 20, total - from));
       log.push("pages " + f.slice(-4) + " " + from + "+" + k);
@@ -99,7 +115,7 @@ MOCK = r"""
   const wait = ms => new Promise(r => setTimeout(r, ms));
   window.claude = {use: async name => name === "sample" ? Object.assign(async (input, opts) => {
       const imgs = (opts && opts.images || []).length, bytes = new TextEncoder().encode(input).length;
-      const kind = /senior caseworker/.test(input) ? "review" : /You're reading part/.test(input) ? "part" : /NOTES FROM CONSECUTIVE/.test(input) ? "merge" : /NOTES FROM READING EVERY PAGE/.test(input) ? "final" : "single";
+      const kind = /You answer one question about one requirement/.test(input) ? "ask" : /senior caseworker/.test(input) ? "review" : /You're reading part/.test(input) ? "part" : /NOTES FROM CONSECUTIVE/.test(input) ? "merge" : /NOTES FROM READING EVERY PAGE/.test(input) ? "final" : "single";
       const me = {kind, imgs, bytes, part: (/part (\d+) of (\d+)/.exec(input) || [])[1] || null, input};
       window.__ai.push(me);
       if (imgs > LIMITS.images.maxCount) throw {code: "image_rejected", message: "too many images: at most " + LIMITS.images.maxCount};
@@ -107,6 +123,7 @@ MOCK = r"""
       await wait(40);
       if (opts && opts.signal && opts.signal.aborted) throw {code: "cancelled"};
       if (kind === "part" && window.__failPart && window.__failPart === Number((/part (\d+) of/.exec(input) || [])[1])) { window.__failPart = 0; throw {code: "rate_limited", message: "slow down"}; }
+      if (kind === "ask") { window.__ask = input; return {text: "It asks whether your employer holds a sponsor licence. Check the register of licensed sponsors on GOV.UK. %HOST%"}; }
       if (kind === "review") { window.__review = {input, imgs, tier: opts && opts.modelTier};
         return {text: JSON.stringify({decision: "request", headline: "Evidence of the sponsor's details is needed before a decision. " + "%HOST%", confidence: "medium",
           findings: [{area: "validity", requirement: "Certificate of sponsorship", outcome: "needs evidence", reason: "Not yet assigned."}, {area: "eligibility", requirement: "English", outcome: "met", reason: "Ecctis statement seen."}],
@@ -124,7 +141,7 @@ MOCK = r"""
       return {text: JSON.stringify({kind: "payslip", title: "Payslip Acme Ltd December 2026", issuer: "Acme Ltd", person: "Sam", date: "2026-12-31",
         payslip: {employer: "Acme Ltd", payDate: "2026-12-31", frequency: "monthly", gross: 2500, net: 2010.5, taxCode: "1257L"}, digest: "Payslip from Acme Ltd, December 2026. Gross £2,500, net £2,010.50, tax code 1257L.",
         notes: [{level: "green", text: "Normal tax code"}, {level: "amber", text: "Account 12345678 mentioned " + "%HOST%"}], summary: "December payslip"})};
-    }, {limits: async () => LIMITS}) : null};
+    }, {limits: async () => LIMITS}) : name === "db" ? window.__db : null};
 })();
 """
 
@@ -168,7 +185,7 @@ def main():
             check(pg.locator(".decision").count() == 1 and pg.locator(".decision .tag").first.inner_text() in ["Can't decide yet", "Grant expected", "Refusal expected", "Invalid", "Too early"], "a decision is shown")
             check(pg.locator("text=Application bundle").is_visible(), "the bundle is shown")
             pg.locator("[data-stage=ilr]").click(); pg.wait_for_timeout(300); shot("5c-ilr")
-            check(pg.locator("text=Add the date your Skilled Worker visa started").first.is_visible(), "ILR asks for the Skilled Worker start date")
+            check(pg.locator("text=Add the date your Skilled Worker visa started").count() >= 1 and pg.locator(".item input[data-v='sw.start']").first.is_visible(), "ILR asks for the Skilled Worker start date, right on the check")
             pg.goto(html + "#dates"); pg.wait_for_timeout(300); shot("5-dates")
             pg.goto(html + "#settings"); pg.wait_for_timeout(300); shot("6-settings")
             if theme == "light":
@@ -270,21 +287,73 @@ def main():
         fresh = MOCK.replace("%INDEX%", json.dumps(hh)).replace("%IMG%", IMG).replace("%HOST%", "x").replace("%LONGFID%", LONG_FID).replace("%SCANFID%", SCAN_FID).replace("%LONG%", LONG).replace("%SCAN%", SCAN)
         pg.add_init_script(fresh); pg.goto(html + "#visa"); pg.wait_for_timeout(700)
         pg.screenshot(path=str(SHOTS / "14-visa-from-docs.png"), full_page=True)
-        check(pg.locator("select[data-v='current.type']").input_value() == "dependant" and pg.locator("input[data-v='job.salary']").input_value() == "27786", "Your details fill in from the eVisa and CoS")
+        check(pg.locator("select[data-v='current.type']").first.input_value() == "dependant" and pg.locator("input[data-v='job.salary']").first.input_value() == "27786", "Your details fill in from the eVisa and CoS")
         check(pg.locator("small.from", has_text="From your eVisa dependant").count() >= 2 and pg.locator("small.from", has_text="From your Certificate of sponsorship").count() >= 3, "each filled-in detail names its document")
         check(pg.locator("text=don't need a new one").count() >= 1, "an expired passport with a current visa: identity reused, Go")
         check(pg.locator("text=Passport (expired: identity reused)").count() == 1, "the bundle takes the expired passport")
         pg.locator("summary", has_text="Your details").click(); pg.wait_for_timeout(200)
-        pg.locator("input[data-v='job.salary']").fill("26500"); pg.locator("input[data-v='job.salary']").dispatch_event("change"); pg.evaluate("document.activeElement.blur()"); pg.wait_for_timeout(300)
+        YD = pg.locator("details.card", has_text="Your details")
+        YD.locator("input[data-v='job.salary']").fill("26500"); YD.locator("input[data-v='job.salary']").dispatch_event("change"); pg.evaluate("document.activeElement.blur()"); pg.wait_for_timeout(300)
         check(pg.locator("text=you typed £26,500, your Certificate of sponsorship says £27,786").count() >= 1, "a typed figure that disagrees with the CoS is flagged")
         pg.locator("[data-usedoc='job.salary']").click(); pg.wait_for_timeout(300)
-        check(pg.locator("input[data-v='job.salary']").input_value() == "27786", "one tap goes back to the document's figure")
+        check(pg.locator("input[data-v='job.salary']").first.input_value() == "27786", "one tap goes back to the document's figure")
+        # answering on the check itself: Yes/No, a note, and Ask
+        pg.screenshot(path=str(SHOTS / "16-visa-answers.png"), full_page=True)
+        yes = pg.locator("[data-vyn='answers.sponsor'][data-val='yes']")
+        check(yes.count() == 1, "the sponsor check has its own Yes/No")
+        yes.click(); pg.wait_for_timeout(300)
+        check(pg.locator(".item:has([data-vnote='switch:sponsor'])").locator(".tag.ok").count() == 1, "answering Yes turns the check to Go")
+        pg.locator(".item:has([data-vnote='switch:sponsor'])").locator("summary").first.click(); pg.wait_for_timeout(150)
+        check(pg.locator("text=Register of licensed sponsors").count() + pg.locator("text=register of licensed sponsors (workers)").count() >= 1, "the check explains how to get the evidence, with the official register")
+        note = pg.locator("[data-vnote='switch:sponsor']"); note.fill("Checked on the 5 Dec register"); note.dispatch_event("change"); pg.evaluate("document.activeElement.blur()"); pg.wait_for_timeout(400)
+        check(pg.locator("text=Checked on the 5 Dec register").count() >= 1, "a note is kept on the check")
+        pg.locator(".item:has([data-vnote='switch:sponsor'])").locator("summary").first.click(); pg.wait_for_timeout(150)
+        pg.locator("[data-ask='switch:sponsor']").click(); pg.wait_for_timeout(200)
+        pg.locator("#askQ").fill("Where do I check this?"); pg.locator("#askGo").click(); pg.wait_for_timeout(500)
+        check("sponsor licence" in pg.locator("#askA").inner_text() and pg.evaluate("/Where do I check this\\?/.test(window.__ask) && /register of licensed sponsors/i.test(window.__ask)"), "Ask sends the rule, guidance and question, and shows the answer as text")
+        check(pg.evaluate("!window.__pwned"), "hostile text in an answer doesn't run")
+        pg.keyboard.press("Escape"); pg.wait_for_timeout(200)
         pg.goto(html + "#dates"); pg.wait_for_timeout(300)
         check(pg.locator("text=Apply before your current visa ends on 1 Aug 2027").count() >= 1 or pg.locator("text=Apply for your Skilled Worker visa by").count() >= 1, "Dates picks up visa deadlines from the documents")
         pg.goto(html + "#docs"); pg.wait_for_timeout(300)
         pg.locator("button.doc", has_text="eVisa dependant").first.click(); pg.wait_for_timeout(400)
         pg.screenshot(path=str(SHOTS / "15-doc-usage.png"), full_page=True)
         check(pg.locator("text=Where it's used").count() == 1 and pg.locator("text=Mortgage pack: Right to live in the UK").count() == 1 and pg.locator("text=Fills in your visa details").count() == 1, "a document shows where it's used across the app")
+        ctx.close()
+        # the drop box: the phone publishes its key, the PC sends a file locked with it, the phone collects and files it
+        ctx = b.new_context(viewport={"width": 390, "height": 844})
+        pg = ctx.new_page(); pg.on("pageerror", lambda e: errors.append(str(e)))
+        pg.add_init_script("window.__dbSeed = {};" + DBMOCK); pg.add_init_script(mock); pg.goto(html + "#home"); pg.wait_for_timeout(900)
+        store = pg.evaluate("JSON.parse(JSON.stringify(window.__dbStore))"); idx = pg.evaluate("window.__index()")
+        check("drop/key" in store and "pub" in store["drop/key"] and "d" not in store["drop/key"]["pub"] and idx.get("drop", {}).get("priv", {}).get("d"), "the phone publishes only its public key and keeps the private one in the vault")
+        ctx.close()
+        ctx = b.new_context(viewport={"width": 1100, "height": 900})
+        pg = ctx.new_page(); pg.on("pageerror", lambda e: errors.append(str(e)))
+        pg.add_init_script("window.__dbSeed = " + json.dumps(store) + ";" + DBMOCK + PCMOCK); pg.goto(html + "#home"); pg.wait_for_timeout(600)
+        check(pg.locator("text=Send documents to your phone").count() == 1, "on a PC, the page offers to send documents to the phone")
+        pg.set_input_files("#dropPick", files=[{"name": "Payslip Nov.pdf", "mimeType": "application/pdf", "buffer": (FIX / "statement-200.pdf").read_bytes()}])
+        pg.wait_for_function("/1 file sent/.test(document.querySelector('#dropMsg') ? document.querySelector('#dropMsg').textContent : '')", timeout=20000)
+        pg.screenshot(path=str(SHOTS / "17-pc-drop.png"))
+        store = pg.evaluate("JSON.parse(JSON.stringify(window.__dbStore))")
+        items = [k for k in store if k.startswith("dropItems/")]; parts = [k for k in store if k.startswith("dropParts/")]
+        check(len(items) == 1 and len(parts) >= 2 and "Payslip" not in json.dumps(store) and "NORTHERN BANK" not in json.dumps(store), "the PC stores only ciphertext, in parts, with the name hidden")
+        check(pg.locator("text=Waiting for your phone").count() == 1, "the PC shows what's waiting for the phone")
+        ctx.close()
+        ctx = b.new_context(viewport={"width": 390, "height": 844})
+        pg = ctx.new_page(); pg.on("pageerror", lambda e: errors.append(str(e)))
+        peers = {"app.dg20care": {"ok": True, "data": {"kind": "dg20-care", "car": "Corolla", "dates": {"mot": "2027-03-02", "insurance": "2027-02-14"}}},
+                 "app.foreverhome": {"ok": True, "data": {"kind": "forever-home", "journey": {"done": 4, "total": 9, "next": "Mortgage in principle"}, "needs": {"packBy": "2027-01-20"}}},
+                 "app.goldennest": {"ok": False, "why": "old"}}
+        phone2 = mock.replace("let index = " + json.dumps(household()) + ";", "let index = " + json.dumps(idx) + ";")
+        pg.add_init_script("window.__dbSeed = " + json.dumps(store) + "; window.__peers = " + json.dumps(peers) + ";" + DBMOCK); pg.add_init_script(phone2); pg.goto(html + "#home"); pg.wait_for_timeout(1800)
+        check(pg.evaluate("window.__inName") == "Payslip Nov.pdf" and pg.evaluate("window.__inLen") == len((FIX / "statement-200.pdf").read_bytes()), "the phone opens the file exactly and keeps it in the vault")
+        check(not [k for k in pg.evaluate("Object.keys(window.__dbStore)") if k.startswith("drop") and k != "drop/key"], "collected files are deleted from the page's storage")
+        check(pg.locator("text=Payslip Nov.pdf").count() >= 1 or pg.locator("text=from your PC arrived").count() >= 1, "it's waiting to be filed")
+        pg.goto(html + "#home"); pg.wait_for_timeout(500)
+        pg.screenshot(path=str(SHOTS / "18-linked-apps.png"), full_page=True)
+        check(pg.locator("text=Your other apps").count() == 1 and pg.locator("text=Forever Home needs your mortgage pack by 20 Jan 2027").count() == 1, "Home shows what Forever Home needs from here")
+        check(pg.locator("text=runs to 14 Feb 2027").count() >= 1 and pg.locator("text=Update it to link").count() == 1, "DG20 Care's dates are checked against the papers; Golden Nest asks for its update")
+        check(pg.evaluate("window.__link && window.__link.v === 2 && window.__link.car && 'renewals' in window.__link"), "Safe Keeping shares its summary for the other apps")
         ctx.close()
         # an app from before 1.3.0: no text from the phone and no pages past 20, so a long scan asks for the update
         ctx = b.new_context(viewport={"width": 390, "height": 844})
