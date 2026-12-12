@@ -13,8 +13,9 @@ This repository holds code only. **No document, figure or name from the vault is
 | Home | Mortgage pack ring, jobs due now, the next things to expire, documents added lately |
 | Add | Photograph a paper document (page by page), pick PDFs or pictures, or share them in from a banking, payroll or email app |
 | Filing | Claude reads the pages (on your own Claude plan, no API key) and fills in the kind, dates, pay or account details, and anything a mortgage underwriter commonly asks about. You check it before it's saved. Or fill it in yourself |
-| Documents | Search, seven shelves (ID & address, Work & pay, Banks & savings, Home & insurance, Car, Family, Other), whose it is, every page, notes, share, edit, delete |
+| Documents | Search, eight shelves (ID & address, Work & pay, Banks & savings, Home & insurance, Car, Family, Visa & settlement, Other), whose it is, every page, notes, share, open in another app, save a copy, edit, delete. Choose several to send or save together |
 | Mortgage pack | What most UK lenders and brokers ask for (photo ID, proof of address, 3 months of payslips per job, the latest P60, 3 months of statements for the account pay goes into, proof of deposit), checked against what's on file and how recent it is, for one or both of you. Gaps in statements are named by date. "Before a lender sees it" gathers buy now pay later, gambling, missed payments and tax-code problems (emergency codes, BR on the main job, two jobs both using the allowance). Income on file per job. Send the whole pack with a covering list |
+| Visa | Three applications, each a list of checks marked **Go** or **No**: the Skilled Worker switch, indefinite leave to remain, and British citizenship. Each check matches your details, trips and documents against the rule as written, shows that rule, and links to its source (GOV.UK pages and the Immigration Rules, including HC 791's settlement changes from 27 January 2027 and B2 English for settlement from 26 March 2027). A trips-abroad log counts whole days away: the most in any 12 months (ILR, 180), the last 12 months (citizenship, 90) and 5 years (citizenship, 450). Key dates (apply by, visa ends, ILR from, citizenship from) become reminders that keep coming back. The documents for each application can be saved for uploading or sent together |
 | Dates | Jobs due now and coming up, every expiry date, your own jobs, reminder time |
 | Settings | Names, the lock, encrypted backups and restore, delete everything, updates, connection, background log |
 
@@ -32,7 +33,8 @@ still lacks. Jobs about documents tick themselves off when the document arrives.
   While locked, the page gets nothing from the vault.
 - **Claude** sees a document only when you ask it to read one: pictures of up to 6 pages go to Claude for that reading.
   Its answer is kept on the phone, with long numbers (accounts, cards, sort codes, NI, passport, licence) cut to the last 4.
-- **Sharing** makes a plain copy in the app's private cache for the app you pick; copies are cleared within the hour.
+- **Sharing and opening** make a plain copy in the app's private cache for the app you pick; copies are cleared within the hour.
+- **Saving copies** puts plain copies in Downloads › Safe Keeping, for websites that ask you to pick files (the UKVI forms, a broker's upload). A reminder keeps coming back until you delete them, which the app can do in one tap.
 - **Backups** are one `.skbak` file, sealed with a key made from your password (PBKDF2-HMAC-SHA256, 600,000 rounds).
   Keep it anywhere (Google Drive works). Without the password nobody can open it. A restore adds what's missing and
   replaces nothing. **If the app is uninstalled, the key goes with it: the backup is the only way back.**
@@ -66,10 +68,12 @@ The signing key is **not** in this repository. Every update must be signed with 
 
 Tests:
 ```
-node tests/logic.test.js           # pack, jobs, dates, privacy scrubbing, lender checks (82)
+node tests/logic.test.js           # pack, jobs, dates, privacy scrubbing, lender checks, visa rules and trips (114)
 python3 tests/ui_check.py          # every screen with a pretend phone and Claude; hostile text never runs
 AJ=/usr/lib/android-sdk/platforms/android-23/android.jar; mkdir -p out/stubs out/c && javac -source 8 -target 8 -bootclasspath $AJ -d out/stubs $(find android/stubs -name '*.java') && javac -source 8 -target 8 -bootclasspath $AJ -cp out/stubs:android/test/lib/org-json.jar -d out/c $(find android/src -name '*.java') android/test/*.java
 for t in CryptTest UpdateTest PageRulesTest; do java -cp out/c:android/test/lib/org-json.jar:$AJ app.safekeeping.$t; done
 ```
+
+The visa rules were checked against their sources on 12 December 2026 (`L.VISA_CHECKED` and `L.RULE_SRC` in `web/app.html`). When the rules change, update the checks and that date.
 
 Safe Keeping lists what lenders usually ask for; it isn't financial advice, and a broker or lender has the last word.

@@ -187,5 +187,94 @@ ok(txt.startsWith("Mortgage documents for Sam") && /✓ Photo ID/.test(txt), "pa
 eq(L.whoGuess("ALEX", ix), "p2", "whose document: partner by first name");
 eq(L.whoGuess("Jordan", ix), "me", "anyone else defaults to you");
 
+
+// ---------- visa and settlement (made-up person and dates)
+const V = JSON.parse(JSON.stringify(ix));
+V.docs.push(doc({kind: "english", title: "Ecctis statement", date: "2024-03-01"}));
+V.visa = {current: {type: "dependant", expires: "2027-08-01", since: "2024-06-01"}, job: {cosDate: "2027-01-10", soc: "2312", scale: "unqualified", salary: 26500, sponsor: "Acme College", sponsorChecked: "2027-01-05"},
+  english: {how: "ecctis"}, family: {}, trips: []};
+let sw = L.switchChecks(V, "2027-01-20");
+const ck = (list, k) => list.find(x => x.key === k);
+ok(sw.every(x => x.status === "go"), "switch: every check Go: " + JSON.stringify(sw.filter(x => x.status !== "go").map(x => [x.key, x.why])));
+ok(/Apply by 10 Apr 2027/.test(ck(sw, "cos").why), "CoS: apply within 3 months: " + ck(sw, "cos").why);
+ok(/£26,500 meets the higher of £25,000 and the pay-scale rate £22,387/.test(ck(sw, "salary").why), "2312 unqualified: £25,000 floor: " + ck(sw, "salary").why);
+ok(ck(L.switchChecks(V, "2027-04-11"), "cos").status === "no", "CoS more than 3 months old: No");
+V.visa.job.scale = "qualified";
+ok(ck(L.switchChecks(V, "2027-01-20"), "salary").status === "no", "qualified lecturer needs £27,786: £26,500 is No");
+V.visa.job.scale = "unqualified";
+V.visa.current.type = "visit";
+ok(ck(L.switchChecks(V, "2027-01-20"), "allowed").status === "no", "can't switch from a visit visa");
+V.visa.current.type = "dependant";
+V.visa.current.since = "2026-06-01";
+const money = ck(L.switchChecks(V, "2027-01-20"), "money");
+ok(money.status === "no" && /£1,270/.test(money.why), "under 12 months in the UK: must show £1,270: " + money.why);
+V.visa.current.since = "2024-06-01";
+V.visa.english = {how: "selt", level: "B1"};
+ok(ck(L.switchChecks(V, "2027-01-20"), "english").status === "no", "a B1 test isn't enough for B2");
+V.visa.english = {how: "ecctis"};
+V.visa.current.type = "hcw"; V.visa.english = {};
+ok(ck(L.switchChecks(V, "2027-01-20"), "english").status === "go", "switching from Health and Care Worker: no need to prove English again");
+V.visa.current.type = "dependant"; V.visa.english = {how: "ecctis"};
+V.visa.job.soc = "2136"; V.visa.job.goingRate = 40000;
+const gen = L.switchChecks(V, "2027-01-20");
+ok(ck(gen, "job").status === "no" && ck(gen, "salary").status === "no" && /£41,700/.test(ck(gen, "salary").why), "other code: must be checked as higher skilled, and £41,700 applies");
+V.visa.job.soc = "2312";
+V.visa.family = {partner: true, kids: 2};
+const fam = ck(L.switchChecks(V, "2027-01-20"), "family");
+ok(fam && fam.status === "no" && /marriage/.test(fam.why) && /2 birth certificates/.test(fam.why), "family: relationship documents missing: " + (fam && fam.why));
+V.docs.push(doc({kind: "marriage", title: "Marriage certificate"}), doc({kind: "birth", title: "Birth A", who: "kids"}), doc({kind: "birth", title: "Birth B", who: "kids"}),
+  doc({kind: "passport", title: "Passport P2", who: "p2", expires: "2030-01-01"}), doc({kind: "passport", title: "Passport K1", who: "kids", expires: "2030-01-01"}), doc({kind: "passport", title: "Passport K2", who: "kids", expires: "2030-01-01"}));
+ok(ck(L.switchChecks(V, "2027-01-20"), "family").status === "go", "family documents on file: Go");
+// ILR dates under HC 791
+V.visa.sw = {start: "2027-02-15"};
+let dd = L.ilrDates(V);
+ok(dd.ten === "2037-02-15" && dd.five === null, "no 5-year route by default: 10 years");
+V.visa.job.table3 = true;
+dd = L.ilrDates(V);
+ok(dd.five === "2032-02-15" && dd.fiveBy === "2032-03-14", "Table 3 job paid enough: 5 years, apply within 28 days after: " + JSON.stringify(dd));
+V.visa.job.table3 = false; V.visa.job.salary = 51000; V.visa.job.soc = "2136"; V.visa.job.goingRate = 40000;
+ok(L.ilrDates(V).five === "2032-02-15", "£50,271 or more: 5 years");
+V.visa.job = {soc: "2312", scale: "unqualified", salary: 26500, table3: true};
+// trips: whole days only
+eq(L.tripDays({out: "2028-01-01", back: "2028-01-03"}), 1, "out 1 Jan, back 3 Jan: 1 whole day away");
+V.visa.trips = [{id: "a", out: "2028-01-01", back: "2028-03-01"}, {id: "b", out: "2028-06-01", back: "2028-08-15"}, {id: "c", out: "2029-07-01", back: "2029-07-20"}];
+const w = L.worst12(V.visa.trips, "2027-02-15", "2032-02-15");
+ok(w.days === 59 + 74, "most in any 12 months: both 2028 trips: " + JSON.stringify(w));
+ok(ck(L.ilrChecks(V, "2030-01-01"), "away").status === "go", "133 days: under 180");
+V.visa.trips.push({id: "d", out: "2028-09-01", back: "2028-10-20"});
+ok(ck(L.ilrChecks(V, "2030-01-01"), "away").status === "no", "182 days in 12 months: over 180");
+V.visa.trips.pop();
+let il = L.ilrChecks(V, "2030-01-01");
+ok(ck(il, "period").status === "no" && /from 15 Feb 2032, by 14 Mar 2032/.test(ck(il, "period").why), "ILR not yet: shows the 5-year window: " + ck(il, "period").why);
+ok(ck(il, "liuk").status === "no", "Life in the UK test missing");
+V.docs.push(doc({kind: "lifeinuk", title: "Life in the UK pass", date: "2031-05-01"}), doc({kind: "employerletter", title: "Employer letter", date: "2032-01-20"}));
+il = L.ilrChecks(V, "2032-02-20");
+ok(ck(il, "period").status === "go" && ck(il, "liuk").status === "go" && ck(il, "sponsor").status === "go", "ILR checks Go once the time and papers are there: " + JSON.stringify(il.filter(x => x.status !== "go").map(x => [x.key, x.why])));
+ok(ck(il, "time").status === "go" && /doesn't count/.test(ck(il, "time").why), "time as a dependant doesn't count");
+// visa jobs
+const vj = L.allJobs(V, "2032-01-01").filter(j => /^(ilr5|liuk|cit|swexp|visaexp|cos|trips):/.test(j.key));
+ok(vj.some(j => j.key === "ilr5:2032-02-15" && j.due === "2031-12-17"), "5-year route reminder from 60 days before: " + JSON.stringify(vj.map(j => [j.key, j.due])));
+V.visa.sw.start = ""; V.visa.job.cosDate = "2027-01-10";
+const pre = L.allJobs(V, "2027-01-12");
+ok(pre.some(j => j.key === "cos:2027-01-10" && /10 Apr 2027/.test(j.title)) && pre.some(j => j.key === "visaexp:2027-08-01" && j.due === "2027-05-03"), "switch reminders: CoS deadline and current visa end");
+V.visa.sw.start = "2027-02-15";
+// citizenship
+V.visa.ilr = {granted: "2032-03-20"};
+V.visa.answers = {breach: "no", character: "no"}; V.visa.cit = {referees: true};
+V.visa.trips = [{id: "e", out: "2031-01-01", back: "2031-04-11"}];
+let ct = L.citChecks(V, "2033-03-25");
+ok(ck(ct, "ilr").status === "go" && ck(ct, "away5").status === "go" && ck(ct, "away1").status === "go", "citizenship: 12 months after ILR, absences fine: " + JSON.stringify(ct.filter(x => x.status !== "go").map(x => [x.key, x.why])));
+V.visa.trips.push({id: "f", out: "2032-10-01", back: "2033-01-15"});
+ct = L.citChecks(V, "2033-03-25");
+ok(ck(ct, "away1").status === "no" && /105 days/.test(ck(ct, "away1").why), "over 90 days in the last 12 months: " + ck(ct, "away1").why);
+V.visa.cit.applyOn = "2032-11-01";
+ok(ck(L.citChecks(V, "2033-03-25"), "start").status === "go" && ck(L.citChecks(V, "2033-03-25"), "ilr").status === "no", "applying before 12 months of ILR: No");
+V.visa.trips.push({id: "g", out: "2027-10-25", back: "2027-11-10"});
+ok(ck(L.citChecks(V, "2033-03-25"), "start").status === "no", "abroad exactly 5 years before applying: No");
+ok(L.stageDocs(V, "ilr", "2032-02-20").some(d => d.kind === "lifeinuk") && L.stageDocs(V, "switch", "2027-01-20").some(d => d.kind === "english"), "documents for each application");
+ok(/Total: \d+ days/.test(L.tripsText(V.visa.trips)), "trips list for the forms");
+const cv = L.clean({kind: "evisa", title: "eVisa", visa: {type: "Skilled Worker", validFrom: "2027-02-15", validTo: "2032-02-14", soc: "2312"}});
+ok(cv.expires === "2032-02-14" && cv.vz.soc === "2312", "Claude's reading of an eVisa gives its end date");
+
 console.log(`logic: ${pass} passed, ${fail} failed`);
 if (fail) process.exit(1);

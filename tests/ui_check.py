@@ -40,8 +40,13 @@ def household():
     n += 1; docs.append(doc(n, kind="passport", title="Passport", expires="2027-02-20", files=[{"fid": "%032x" % n, "mime": "image/jpeg", "pages": 1, "size": 90000}]))
     n += 1; docs.append(doc(n, kind="insurance", title="Car insurance", about="car", issuer="Brightside", expires="2027-01-05"))
     n += 1; docs.append(doc(n, kind="savings", title="LISA statement Nov 2026", date="2026-11-30", **{"from": "2026-11-01"}, to="2026-11-30", acct={"bank": "Moneybox", "type": "lisa", "last4": "", "salary": []}))
+    n += 1; docs.append(doc(n, kind="english", title="Ecctis statement", date="2024-03-01"))
+    n += 1; docs.append(doc(n, kind="evisa", title="eVisa dependant", expires="2027-08-01"))
     n += 1; docs.append(doc(n, kind="other", title=HOSTILE, issuer=HOSTILE, summary=HOSTILE, memo=HOSTILE, notes=[{"level": "red", "text": HOSTILE}]))
-    return {"v": 1, "docs": docs, "jobs": [{"id": "j1", "title": HOSTILE, "due": "2026-12-01", "every": ""}], "done": {}, "mute": {}, "pending": [], "backupAt": 0,
+    visa = {"current": {"type": "dependant", "expires": "2027-08-01", "since": "2024-06-01"},
+            "job": {"cosDate": "2027-01-10", "soc": "2312", "scale": "unqualified", "salary": 26500, "sponsor": HOSTILE, "sponsorChecked": "2027-01-05", "cosRef": HOSTILE},
+            "english": {"how": "ecctis"}, "family": {}, "trips": [{"id": "t1", "out": "2025-12-20", "back": "2026-01-10", "where": HOSTILE}]}
+    return {"v": 1, "docs": docs, "visa": visa, "jobs": [{"id": "j1", "title": HOSTILE, "due": "2026-12-01", "every": ""}], "done": {}, "mute": {}, "pending": [], "backupAt": 0,
             "settings": {"remindTime": "19:00", "applyFrom": "2027-06", "people": [{"id": "me", "name": "Sam", "mortgage": True}, {"id": "p2", "name": HOSTILE, "mortgage": False}]}}
 
 MOCK = r"""
@@ -68,6 +73,9 @@ MOCK = r"""
     addCamera: () => { log.push("addCamera"); return true; }, addPick: () => { log.push("addPick"); return true; },
     deleteFiles: s => { log.push("deleteFiles " + s); return JSON.parse(s).length; },
     shareFiles: (f, t, x) => { window.__shared = {files: JSON.parse(f), title: t, text: x}; return true; },
+    saveFiles: f => { const n = JSON.parse(f).length; window.__savedFiles = JSON.parse(f); setTimeout(() => push({t: "saved", ok: true, n, uris: JSON.parse(f).map((x, i) => "content://media/external/downloads/" + (100 + i)), message: "Saved " + n}), 30); return true; },
+    deleteSaved: u => { window.__deleted = JSON.parse(u); return JSON.parse(u).length; },
+    openFile: (fid, name) => { window.__opened = {fid, name}; return true; },
     backupMake: p => { log.push("backupMake"); setTimeout(() => push({t: "backup", ok: true, message: "Backed up 12 documents"}), 30); return true; },
     restorePick: () => true, restoreRun: () => true, wipe: () => true, copy: () => true, openUrl: () => true, setLockAfter: () => true, lockNow: () => true, unlock: () => true,
     prefGet: () => null, prefSet: () => {}, testReminder: () => "Sent a test reminder"
@@ -109,6 +117,11 @@ def main():
             check(pg.evaluate("window.__shared && window.__shared.files.length === 1 && /\\.pdf$/.test(window.__shared.files[0].name)"), "share hands the phone the file with a name")
             pg.goto(html + "#pack"); pg.wait_for_timeout(300); shot("4-pack")
             check(pg.locator("text=Before a lender sees it").is_visible(), "lender checks shown")
+            pg.goto(html + "#visa"); pg.wait_for_timeout(400); shot("5b-visa")
+            check(pg.locator("text=Visa & settlement").first.is_visible(), "visa screen opens")
+            check(pg.locator(".tag.ok", has_text="Go").count() >= 5, "switch checks show Go")
+            pg.locator("[data-stage=ilr]").click(); pg.wait_for_timeout(300); shot("5c-ilr")
+            check(pg.locator("text=Add the date your Skilled Worker visa started").first.is_visible(), "ILR asks for the Skilled Worker start date")
             pg.goto(html + "#dates"); pg.wait_for_timeout(300); shot("5-dates")
             pg.goto(html + "#settings"); pg.wait_for_timeout(300); shot("6-settings")
             if theme == "light":
@@ -125,6 +138,26 @@ def main():
                 pg.locator("[data-act=file]").click(); pg.wait_for_timeout(600); shot("9-filed")
                 check(pg.evaluate("window.__calls.includes('saveIndex')"), "the record is saved to the phone")
                 check(pg.locator("text=Payslip Acme Ltd December 2026").first.is_visible(), "the new document opens")
+                # the visa section: add a trip, save the documents for uploading, then delete the copies
+                pg.goto(html + "#visa"); pg.wait_for_timeout(300)
+                pg.locator("[data-stage=switch]").click(); pg.wait_for_timeout(200)
+                pg.fill("#tOut", "2027-03-01"); pg.fill("#tBack", "2027-03-20"); pg.fill("#tWhere", "Lagos"); pg.locator("[data-act=addtrip]").click(); pg.wait_for_timeout(300)
+                check(pg.locator("text=18 whole days away").first.is_visible(), "a trip counts whole days away")
+                pg.locator("[data-act=savestage]").click(); pg.wait_for_timeout(500)
+                check(pg.evaluate("(window.__savedFiles || []).length") >= 2, "stage documents saved for uploading")
+                pg.goto(html + "#dates"); pg.wait_for_timeout(300)
+                check(pg.locator("text=in Downloads › Safe Keeping").first.is_visible(), "a reminder to delete the copies")
+                pg.locator("[data-delcopies]").first.click(); pg.wait_for_timeout(300)
+                check(pg.evaluate("(window.__deleted || []).length") >= 2, "copies deleted from Downloads")
+                # several documents at once, and opening one in another app
+                pg.goto(html + "#docs"); pg.wait_for_timeout(300)
+                pg.locator("[data-act=pickmode]").click(); pg.wait_for_timeout(100)
+                pg.locator("button.doc").nth(0).click(); pg.locator("button.doc").nth(1).click(); pg.wait_for_timeout(100); shot("9b-pick")
+                pg.locator("[data-act=pickshare]").click(); pg.wait_for_timeout(100)
+                check(pg.evaluate("window.__shared && window.__shared.files.length >= 2"), "two chosen documents sent together")
+                pg.locator("[data-act=pickmode]").click(); pg.locator("button.doc").first.click(); pg.wait_for_timeout(300)
+                pg.locator("[data-act=opendoc]").click(); pg.wait_for_timeout(100)
+                check(pg.evaluate("!!window.__opened"), "a document opens in another app")
                 # backup
                 pg.goto(html + "#settings"); pg.wait_for_timeout(200)
                 pg.locator("[data-act=backup]").click(); pg.fill("#pw1", "a long enough pw"); pg.fill("#pw2", "a long enough pw"); pg.locator("#shGo").click(); pg.wait_for_timeout(500)

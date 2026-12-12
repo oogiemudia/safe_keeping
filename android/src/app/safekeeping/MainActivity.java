@@ -730,6 +730,118 @@ public class MainActivity extends Activity {
         } catch (Exception e) { Log.add(this, "Share failed: " + e.getMessage()); return false; }
     }
 
+    /** A plain copy of one file in the private cache, for one-off sharing or opening; null if it can't be made. */
+    private Uri plainCopy(String fid, String rawName, File dir, Set<String> names) throws Exception {
+        if (!Crypt.fidOk(fid) || !Vault.has(this, fid)) return null;
+        String name = safeName(rawName);
+        String base = name;
+        for (int k = 2; names.contains(name.toLowerCase(Locale.ROOT)); k++) name = base.replaceFirst("(\\.[a-z]+)?$", " (" + k + ")$1");
+        names.add(name.toLowerCase(Locale.ROOT));
+        FileOutputStream out = new FileOutputStream(new File(dir, name));
+        try { out.write(Vault.get(this, fid)); } finally { out.close(); }
+        return Uri.parse("content://" + FilesProvider.AUTHORITY + "/out/" + dir.getName() + "/" + Uri.encode(name));
+    }
+    static String safeName(String raw) {
+        String name = (raw == null ? "Document" : raw).replaceAll("[^A-Za-z0-9 ._-]", " ").replaceAll("\\s+", " ").trim();
+        if (name.isEmpty() || name.startsWith(".")) name = "Document" + name;
+        return name.length() > 100 ? name.substring(0, 100) : name;
+    }
+
+    /** Opens one document in the app you choose (a PDF viewer, or to print). */
+    private boolean openFile(String fid, String name) {
+        try {
+            Vault.clean(new File(getCacheDir(), "out"), SHARE_KEEP);
+            File dir = new File(new File(getCacheDir(), "out"), Crypt.newFid());
+            if (!dir.mkdirs()) return false;
+            final Uri u = plainCopy(fid, name, dir, new HashSet<String>());
+            if (u == null) return false;
+            final String mime = FilesProvider.mime(u.getLastPathSegment());
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    Intent v = new Intent(Intent.ACTION_VIEW);
+                    v.setDataAndType(u, mime);
+                    v.setClipData(ClipData.newRawUri("", u));
+                    v.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    Intent chooser = Intent.createChooser(v, "Open with");
+                    chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    try { startOwn(chooser, 0); } catch (Exception e) { toast("No app on this phone can open that"); }
+                }
+            });
+            return true;
+        } catch (Exception e) { Log.add(this, "Open failed: " + e.getMessage()); return false; }
+    }
+
+    /**
+     * Plain copies in Downloads › Safe Keeping, so a website's file picker (the UKVI forms, a broker's upload) can reach
+     * them. They aren't encrypted there: the page keeps a reminder until they're deleted with deleteSaved.
+     */
+    private JSONObject saveCopies(String json) {
+        JSONObject r = new JSONObject();
+        JSONArray uris = new JSONArray();
+        int n = 0;
+        try {
+            JSONArray a = new JSONArray(json);
+            Set<String> names = new HashSet<String>();
+            File legacy = null;
+            for (int i = 0; i < a.length() && i < 200; i++) {
+                JSONObject f = a.getJSONObject(i);
+                String fid = f.optString("fid");
+                if (!Crypt.fidOk(fid) || !Vault.has(this, fid)) continue;
+                String name = safeName(f.optString("name", "Document"));
+                String base = name;
+                for (int k = 2; names.contains(name.toLowerCase(Locale.ROOT)); k++) name = base.replaceFirst("(\\.[a-z]+)?$", " (" + k + ")$1");
+                names.add(name.toLowerCase(Locale.ROOT));
+                byte[] data = Vault.get(this, fid);
+                if (Build.VERSION.SDK_INT >= 29) {
+                    android.content.ContentValues cv = new android.content.ContentValues();
+                    cv.put("_display_name", name);
+                    cv.put("mime_type", FilesProvider.mime(name));
+                    cv.put("relative_path", android.os.Environment.DIRECTORY_DOWNLOADS + "/Safe Keeping");
+                    Uri item = getContentResolver().insert(Uri.parse("content://media/external/downloads"), cv);
+                    if (item == null) throw new IOException("Downloads isn't available");
+                    OutputStream os = getContentResolver().openOutputStream(item);
+                    if (os == null) throw new IOException("Downloads isn't available");
+                    try { os.write(data); } finally { os.close(); }
+                    uris.put(item.toString());
+                } else {
+                    if (legacy == null) { legacy = new File(getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS), "Safe Keeping"); legacy.mkdirs(); }
+                    File out = new File(legacy, name);
+                    FileOutputStream os = new FileOutputStream(out);
+                    try { os.write(data); } finally { os.close(); }
+                    uris.put(Uri.fromFile(out).toString());
+                }
+                n++;
+            }
+            r.put("ok", n > 0);
+            r.put("n", n);
+            r.put("uris", uris);
+            r.put("message", n == 0 ? "Nothing was saved" : "Saved " + n + " cop" + (n == 1 ? "y" : "ies") + " to Downloads › Safe Keeping. Delete them once you've uploaded them.");
+            Log.add(this, "Saved " + n + " plain cop" + (n == 1 ? "y" : "ies") + " to Downloads");
+        } catch (Exception e) {
+            try { r.put("ok", n > 0); r.put("n", n); r.put("uris", uris); r.put("message", (n > 0 ? "Saved " + n + ", then it stopped: " : "Couldn't save the copies: ") + e.getMessage()); } catch (Exception x) { /* ignore */ }
+        }
+        return r;
+    }
+
+    /** Deletes copies this app put in Downloads (only its own: other apps' files can't be touched). */
+    private int deleteSaved(String json) {
+        int n = 0;
+        try {
+            JSONArray a = new JSONArray(json);
+            File legacy = new File(getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS), "Safe Keeping");
+            String legacyPath = legacy.getCanonicalPath() + File.separator;
+            for (int i = 0; i < a.length(); i++) {
+                String u = a.optString(i);
+                try {
+                    if (u.startsWith("content://media/external/downloads/")) n += getContentResolver().delete(Uri.parse(u), null, null);
+                    else if (u.startsWith("file:")) { File f = new File(Uri.parse(u).getPath()); if (f.getCanonicalPath().startsWith(legacyPath) && f.delete()) n++; }
+                } catch (Exception e) { /* already gone, or moved by you */ }
+            }
+            Log.add(this, "Deleted " + n + " cop" + (n == 1 ? "y" : "ies") + " from Downloads");
+        } catch (Exception e) { /* nothing */ }
+        return n;
+    }
+
     /** What the page can ask the phone to do. Runs on WebView's bridge thread. */
     private class Bridge {
         @JavascriptInterface public String platform() { return "android " + Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ")"; }
@@ -850,6 +962,15 @@ public class MainActivity extends Activity {
                     } finally { if (in != null) try { in.close(); } catch (Exception e) { /* ignore */ } }
                 }
             });
+            return true;
+        }
+        @JavascriptInterface public boolean saveFiles(final String json) { if (!open("saveFiles")) return false;
+            work.execute(new Runnable() { @Override public void run() { if (locked) return; JSONObject r = saveCopies(json); try { r.put("t", "saved"); } catch (Exception e) { /* ignore */ } pushObj(r); } });
+            return true;
+        }
+        @JavascriptInterface public int deleteSaved(String json) { if (!open("deleteSaved")) return 0; return MainActivity.this.deleteSaved(json); }
+        @JavascriptInterface public boolean openFile(final String fid, final String name) { if (!open("openFile")) return false;
+            work.execute(new Runnable() { @Override public void run() { if (!locked && !MainActivity.this.openFile(fid, name)) toast("Couldn't open that document"); } });
             return true;
         }
         @JavascriptInterface public boolean wipe() { if (!open("wipe")) return false; Vault.wipe(MainActivity.this); return true; }

@@ -1,9 +1,9 @@
 {
-  "versionCode": 1,
-  "versionName": "1.0.0",
-  "apk": "https://raw.githubusercontent.com/oogiemudia/safe_keeping/main/updates/safe-keeping-1.0.0.apk",
-  "sha256": "1207285a38db7c3b3ae22c0028fe393b55d4bf16dcd13d5e5d737d36b0ae1e0d",
-  "size": 127988,
+  "versionCode": 2,
+  "versionName": "1.1.0",
+  "apk": "https://raw.githubusercontent.com/oogiemudia/safe_keeping/main/updates/safe-keeping-1.1.0.apk",
+  "sha256": "31bf056f3e6b20a59a2fc95344e29839a130a3789a17254e9de1f261881515e7",
+  "size": 144372,
   "minSdk": 24,
-  "notes": "First version: an encrypted vault for the family's documents, a mortgage pack, and reminders that keep coming back."
+  "notes": "Visa & settlement: Go or No checks for your Skilled Worker switch, ILR and citizenship, a trips-abroad counter, and ways to save, open and send several documents."
 }
