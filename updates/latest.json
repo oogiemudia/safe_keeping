@@ -1,9 +1,9 @@
 {
-  "versionCode": 3,
-  "versionName": "1.2.0",
-  "apk": "https://raw.githubusercontent.com/oogiemudia/safe_keeping/main/updates/safe-keeping-1.2.0.apk",
-  "sha256": "c9e8c514ab907b399e2823f6d26f15d7b0b649a3ffb75a2b881a6f6cbb13f998",
-  "size": 152564,
+  "versionCode": 4,
+  "versionName": "1.3.0",
+  "apk": "https://raw.githubusercontent.com/oogiemudia/safe_keeping/main/updates/safe-keeping-1.3.0.apk",
+  "sha256": "73ff129e786cd7c021701d684ca9fe93424963d5cc8d4b4b90837f62ba5c2dd2",
+  "size": 164852,
   "minSdk": 24,
-  "notes": "Visa decisions: Grant, Refusal, Invalid or Can't decide yet for each application, a caseworker review of your documents, and an application bundle saved in upload order."
+  "notes": "Claude reads every page of long documents (up to hundreds of pages): a PDF's own text is read on the phone and sent in parts, scans go a few pictures at a time, and progress is kept if it stops. Pages can be viewed 20 at a time."
 }

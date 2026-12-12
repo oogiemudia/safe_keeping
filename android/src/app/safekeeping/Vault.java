@@ -317,10 +317,16 @@ final class Vault {
      * Up to maxPages pictures (JPEG, base64) of the documents' pages, each at most maxPx, for the screen or for Claude.
      * {images:[{fid,page,b64,w,h}], total, errors:[plain sentences]}
      */
-    static JSONObject pages(Context c, JSONArray ids, int maxPx, int maxPages) {
+    static JSONObject pages(Context c, JSONArray ids, int maxPx, int maxPages) { return pages(c, ids, maxPx, maxPages, 0); }
+
+    /**
+     * The same, starting at page {@code from} (0-based, counted across the documents in order), so a long document can
+     * be shown or read 20 pages at a time. "from" in the answer echoes it; "total" is every page of the documents.
+     */
+    static JSONObject pages(Context c, JSONArray ids, int maxPx, int maxPages, int from) {
         JSONObject out = new JSONObject();
         JSONArray imgs = new JSONArray(), errs = new JSONArray();
-        int total = 0;
+        int total = 0, skip = Math.max(0, from);
         maxPx = Math.max(160, Math.min(2400, maxPx));
         maxPages = Math.max(1, Math.min(20, maxPages));
         int quality = maxPx <= 400 ? 70 : 80;
@@ -329,8 +335,12 @@ final class Vault {
             if (!Crypt.fidOk(fid)) continue;
             JSONObject m = meta(c, fid);
             String name = m.optString("name", "");
-            total += Math.max(1, m.optInt("pages", 1));
+            int count = Math.max(1, m.optInt("pages", 1));
+            total += count;
             if (imgs.length() >= maxPages) continue;
+            if (skip >= count) { skip -= count; continue; }           // this document comes before the first page wanted
+            int first = skip;
+            skip = 0;
             try {
                 byte[] data = get(c, fid);
                 if ("application/pdf".equals(m.optString("mime")) || sniff(data, "").equals("application/pdf")) {
@@ -340,7 +350,7 @@ final class Vault {
                     try {
                         pfd = ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY);
                         r = new PdfRenderer(pfd);
-                        for (int p = 0; p < r.getPageCount() && imgs.length() < maxPages; p++) {
+                        for (int p = first; p < r.getPageCount() && imgs.length() < maxPages; p++) {
                             PdfRenderer.Page pg = r.openPage(p);
                             float k = Math.min(3f, (float) maxPx / Math.max(pg.getWidth(), pg.getHeight()));
                             int w = Math.max(1, Math.round(pg.getWidth() * k)), h = Math.max(1, Math.round(pg.getHeight() * k));
@@ -372,7 +382,7 @@ final class Vault {
                 errs.put((name.isEmpty() ? "A file" : name) + " couldn't be opened (" + e.getClass().getSimpleName() + ").");
             }
         }
-        try { out.put("images", imgs); out.put("total", total); out.put("errors", errs); } catch (Exception e) { /* ignore */ }
+        try { out.put("images", imgs); out.put("total", total); out.put("from", Math.max(0, from)); out.put("errors", errs); } catch (Exception e) { /* ignore */ }
         return out;
     }
 

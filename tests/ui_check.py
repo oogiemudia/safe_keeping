@@ -3,7 +3,7 @@
 Claude, walks every screen, files a document, and checks hostile text in records never runs.
 Screenshots go to tests/shots/. Every name and figure here is made up.
 Run: python3 tests/ui_check.py"""
-import base64, io, json, os, sys
+import base64, functools, http.server, io, json, os, sys, threading
 from pathlib import Path
 from PIL import Image, ImageDraw
 from playwright.sync_api import sync_playwright
@@ -23,6 +23,10 @@ def page_jpeg(lines):
 
 IMG = page_jpeg(["ACME LTD  PAYSLIP", "Pay date 30/11/2026", "Gross 2,500.00  Net 2,010.50", "Tax code 1257L"])
 HOSTILE = '<img src=x onerror="window.__pwned=1">'
+FIX = ROOT / "tests" / "fixtures"
+LONG = base64.b64encode((FIX / "statement-200.pdf").read_bytes()).decode()
+SCAN = base64.b64encode((FIX / "scan-30.pdf").read_bytes()).decode()
+LONG_FID, SCAN_FID = "%032x" % 2001, "%032x" % 2002
 
 def doc(i, **o):
     d = {"id": "d%d" % i, "files": [{"fid": "%032x" % i, "mime": "application/pdf", "pages": 2, "size": 120000}], "notes": [], "added": 1764547200000 + i}
@@ -55,6 +59,9 @@ MOCK = r"""
   const q = [], log = [];
   let index = %INDEX%;
   const files = new Set();
+  const un = b => { const t = atob(b), a = new Uint8Array(t.length); for (let i = 0; i < t.length; i++) a[i] = t.charCodeAt(i); return a; };
+  const BYTES = {"%LONGFID%": un("%LONG%"), "%SCANFID%": un("%SCAN%")}, COUNT = {"%LONGFID%": 200, "%SCANFID%": 30};
+  window.__ai = [];
   window.__calls = log;
   const push = e => q.push(e);
   window.__push = push;
@@ -70,7 +77,13 @@ MOCK = r"""
     setReminders: s => { window.__rem = JSON.parse(s); },
     notificationsAllowed: () => true, updateState: () => JSON.stringify({status: "Up to date (version 1.0.0)", allowed: true, quiet: true}),
     offlineVersion: () => "x", linkPut: s => { window.__link = JSON.parse(s); return true; },
-    pages: (req, fids, maxPx, maxPages) => { setTimeout(() => push({t: "pages", req, images: [{b64: "%IMG%", w: 900, h: 1200}, {b64: "%IMG%", w: 900, h: 1200}].slice(0, maxPages), total: 2, errors: []}), 30); return true; },
+    pages: (req, fids, maxPx, maxPages) => window.SafeApp.pagesFrom(req, fids, maxPx, maxPages, 0),
+    pagesFrom: (req, fids, maxPx, maxPages, from) => { const f = JSON.parse(fids)[0], total = COUNT[f] || 2, k = Math.max(0, Math.min(maxPages, 20, total - from));
+      log.push("pages " + f.slice(-4) + " " + from + "+" + k);
+      setTimeout(() => push({t: "pages", req, images: Array.from({length: k}, (_, i) => ({b64: "%IMG%", w: 900, h: 1200, page: from + i})), total, from, errors: []}), 30); return true; },
+    dataOpen: (req, fid) => { const b = BYTES[fid]; setTimeout(() => push(b ? {t: "data", req, h: "h" + fid, size: b.length, mime: "application/pdf"} : {t: "data", req, error: "Couldn't open that document"}), 20); return true; },
+    dataRead: (h, off, len) => { const b = BYTES[h.slice(1)]; if (!b) return null; let t = ""; const e = Math.min(b.length, off + len); for (let i = off; i < e; i++) t += String.fromCharCode(b[i]); return btoa(t); },
+    dataClose: h => true,
     addCamera: () => { log.push("addCamera"); return true; }, addPick: () => { log.push("addPick"); return true; },
     deleteFiles: s => { log.push("deleteFiles " + s); return JSON.parse(s).length; },
     shareFiles: (f, t, x) => { window.__shared = {files: JSON.parse(f), title: t, text: x}; return true; },
@@ -82,25 +95,51 @@ MOCK = r"""
     restorePick: () => true, restoreRun: () => true, wipe: () => true, copy: () => true, openUrl: () => true, setLockAfter: () => true, lockNow: () => true, unlock: () => true,
     prefGet: () => null, prefSet: () => {}, testReminder: () => "Sent a test reminder"
   };
+  const LIMITS = {maxPromptBytes: 262144, images: {maxCount: 4, maxInputBytes: 20000000, mediaTypes: ["image/jpeg", "image/png"]}};
+  const wait = ms => new Promise(r => setTimeout(r, ms));
   window.claude = {use: async name => name === "sample" ? Object.assign(async (input, opts) => {
-      if (/senior caseworker/.test(input)) { window.__review = {input, imgs: (opts && opts.images || []).length, tier: opts && opts.modelTier};
+      const imgs = (opts && opts.images || []).length, bytes = new TextEncoder().encode(input).length;
+      const kind = /senior caseworker/.test(input) ? "review" : /You're reading part/.test(input) ? "part" : /NOTES FROM CONSECUTIVE/.test(input) ? "merge" : /NOTES FROM READING EVERY PAGE/.test(input) ? "final" : "single";
+      const me = {kind, imgs, bytes, part: (/part (\d+) of (\d+)/.exec(input) || [])[1] || null, input};
+      window.__ai.push(me);
+      if (imgs > LIMITS.images.maxCount) throw {code: "image_rejected", message: "too many images: at most " + LIMITS.images.maxCount};
+      if (bytes > LIMITS.maxPromptBytes) throw {code: "prompt_too_large", message: "too large"};
+      await wait(40);
+      if (opts && opts.signal && opts.signal.aborted) throw {code: "cancelled"};
+      if (kind === "part" && window.__failPart && window.__failPart === Number((/part (\d+) of/.exec(input) || [])[1])) { window.__failPart = 0; throw {code: "rate_limited", message: "slow down"}; }
+      if (kind === "review") { window.__review = {input, imgs, tier: opts && opts.modelTier};
         return {text: JSON.stringify({decision: "request", headline: "Evidence of the sponsor's details is needed before a decision. " + "%HOST%", confidence: "medium",
           findings: [{area: "validity", requirement: "Certificate of sponsorship", outcome: "needs evidence", reason: "Not yet assigned."}, {area: "eligibility", requirement: "English", outcome: "met", reason: "Ecctis statement seen."}],
           requests: ["The certificate of sponsorship reference once assigned"], documentIssues: [{document: "Passport", issue: "Number 123456789 partly obscured", level: "amber"}]})}; }
-      window.__prompt = input; window.__imgs = (opts && opts.images || []).length;
+      if (kind === "part") { const pg = (/pages ([0-9–, ]+)\./.exec(input) || [])[1]; me.ok = true;
+        return {text: JSON.stringify({looksLike: "bank statement", title: "Northern Bank statement", issuer: "Northern Bank", person: "Sam", dates: {from: "2026-01-01", to: "2026-12-31"},
+          facts: ["Salary from Acme Ltd £2,010.50 (pages " + pg + ")", "Account 12345678 mentioned"], statement: {bank: "Northern Bank", accountType: "current", last4: "1111", salaryIn: [{from: "Acme Ltd", amount: 2010.5, date: "2026-03-28"}]},
+          notes: [{level: "amber", text: "Clearpay payments", page: 3}], issues: [], inEnglish: true})}; }
+      if (kind === "merge") return {text: JSON.stringify({looksLike: "bank statement", facts: ["merged"]})};
+      if (kind === "final") return {text: JSON.stringify({kind: "statement", title: "Northern Bank statements Jan-Dec 2026", issuer: "Northern Bank", person: "Sam", from: "2026-01-01", to: "2026-12-31", date: "2026-12-31",
+          statement: {bank: "Northern Bank", accountType: "current", last4: "1111", opening: 1204.5, closing: 980.1, salaryIn: [{from: "Acme Ltd", amount: 2010.5, date: "2026-03-28"}]},
+          notes: [{level: "amber", text: "Clearpay payments most months"}, {level: "green", text: "Salary from Acme Ltd paid in every month"}],
+          issues: [{level: "amber", text: "Page 57 is faint", page: 57}], inEnglish: true, digest: "Northern Bank current account ending 1111 for Sam, January to December 2026.\nSalary from Acme Ltd £2,010.50 each month.\nAccount number 12345678 " + "%HOST%", summary: "A year of bank statements"})};
+      window.__prompt = input; window.__imgs = imgs;
       return {text: JSON.stringify({kind: "payslip", title: "Payslip Acme Ltd December 2026", issuer: "Acme Ltd", person: "Sam", date: "2026-12-31",
-        payslip: {employer: "Acme Ltd", payDate: "2026-12-31", frequency: "monthly", gross: 2500, net: 2010.5, taxCode: "1257L"},
+        payslip: {employer: "Acme Ltd", payDate: "2026-12-31", frequency: "monthly", gross: 2500, net: 2010.5, taxCode: "1257L"}, digest: "Payslip from Acme Ltd, December 2026. Gross £2,500, net £2,010.50, tax code 1257L.",
         notes: [{level: "green", text: "Normal tax code"}, {level: "amber", text: "Account 12345678 mentioned " + "%HOST%"}], summary: "December payslip"})};
-    }, {limits: async () => ({images: true})}) : null};
+    }, {limits: async () => LIMITS}) : null};
 })();
 """
+
+class Quiet(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *a): pass
 
 def main():
     errors, fails = [], []
     def check(c, what):
         if not c: fails.append(what); print("FAIL:", what)
-    html = (ROOT / "web" / "app.html").as_uri()
-    mock = MOCK.replace("%INDEX%", json.dumps(household())).replace("%IMG%", IMG).replace("%HOST%", HOSTILE.replace('"', '\\"'))
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=str(ROOT / "web")))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    html = "http://127.0.0.1:%d/app.html" % srv.server_address[1]
+    mock = (MOCK.replace("%INDEX%", json.dumps(household())).replace("%IMG%", IMG).replace("%HOST%", HOSTILE.replace('"', '\\"'))
+            .replace("%LONGFID%", LONG_FID).replace("%SCANFID%", SCAN_FID).replace("%LONG%", LONG).replace("%SCAN%", SCAN))
     with sync_playwright() as p:
         b = p.chromium.launch()
         for theme in ["light", "dark"]:
@@ -139,7 +178,7 @@ def main():
                 pg.wait_for_timeout(600); shot("7-new")
                 check("#new" in pg.url, "incoming file opens the filing screen")
                 pg.locator("[data-act=read]").click(); pg.wait_for_timeout(800); shot("8-read")
-                check(pg.evaluate("window.__imgs") == 2, "Claude got the page pictures")
+                check(pg.evaluate("window.__imgs") == 1, "Claude got the page's picture")
                 check("PRIVACY" in pg.evaluate("window.__prompt"), "prompt carries the privacy rule")
                 check(pg.locator("#fTitle").input_value() == "Payslip Acme Ltd December 2026", "Claude's reading fills the form")
                 check("12345678" not in pg.content(), "long numbers from Claude are scrubbed")
@@ -153,8 +192,12 @@ def main():
                 check(pg.locator("text=18 whole days away").first.is_visible(), "a trip counts whole days away")
                 pg.locator("[data-act=savebundle]").click(); pg.wait_for_timeout(500)
                 check(pg.evaluate("window.__bundle && window.__bundle.files[0].name.startsWith('00 Contents') && window.__bundle.files.some(f => /^01 Identity - Passport/.test(f.name)) && /Skilled Worker switch/.test(window.__bundle.folder)"), "bundle saved in order with a contents list")
-                pg.locator("[data-act=review]").click(); pg.wait_for_timeout(900); shot("5d-review")
-                check(pg.evaluate("window.__review && window.__review.imgs >= 2 && window.__review.tier === 'complex' && /PICTURES/.test(window.__review.input)"), "the caseworker review reads the bundle's documents")
+                pg.locator("[data-act=review]").click(); pg.wait_for_timeout(300); shot("5c-review-ask")
+                check(pg.locator("text=in full first?").is_visible(), "the review offers to read unread documents in full first")
+                pg.locator("[data-ch='0']").click(); pg.wait_for_timeout(4000); shot("5d-review")
+                check(pg.evaluate("window.__review && window.__review.imgs >= 2 && window.__review.imgs <= 4 && window.__review.tier === 'complex' && /PICTURES/.test(window.__review.input)"), "the caseworker review reads the bundle's documents, within 4 pictures")
+                check(pg.evaluate("/every page read/.test(window.__review.input) && /Payslip from Acme Ltd, December 2026/.test(window.__review.input)"), "the review is given each document's full reading")
+                check(pg.evaluate("window.__ai.every(c => c.imgs <= 4 && c.bytes <= 262144)"), "no call to Claude goes over its limits")
                 check(pg.locator(".decision .tag").first.inner_text() == "Can't decide yet", "the review can make the decision stricter")
                 check("123456789" not in pg.content(), "numbers in the review are scrubbed")
                 pg.goto(html + "#dates"); pg.wait_for_timeout(300)
@@ -170,6 +213,39 @@ def main():
                 pg.locator("[data-act=pickmode]").click(); pg.locator("button.doc").first.click(); pg.wait_for_timeout(300)
                 pg.locator("[data-act=opendoc]").click(); pg.wait_for_timeout(100)
                 check(pg.evaluate("!!window.__opened"), "a document opens in another app")
+                # a 200-page PDF: its own text is read on the phone and sent in a few parts, then combined
+                pg.evaluate("window.__ai.length = 0")
+                pg.evaluate("window.__push({t:'incoming', from:'pick', items:[{fid:'%s', mime:'application/pdf', name:'statements-2026.pdf', pages:200, size:276644}]})" % LONG_FID)
+                pg.wait_for_timeout(500)
+                pg.locator("[data-act=read]").click(); pg.wait_for_timeout(250); shot("11-reading")
+                check(pg.locator("#readjob").count() == 1, "progress shows while a long document is read")
+                pg.wait_for_function("document.querySelector('#fTitle')", timeout=60000); shot("12-read-200")
+                parts = pg.evaluate("window.__ai.filter(c => c.kind === 'part').length")
+                check(2 <= parts <= 6, "200 pages read in a few parts (%d)" % parts)
+                check(pg.evaluate("window.__ai.filter(c => c.kind === 'part').every(c => c.imgs === 0)"), "text pages go as text, not pictures")
+                check(pg.evaluate("window.__ai.some(c => c.kind === 'part' && /--- Page 137 ---\\nNORTHERN BANK/.test(c.input) && /Page 137 of 200/.test(c.input))"), "the PDF's own text reaches Claude, page by page")
+                check(pg.evaluate("window.__ai.filter(c => c.kind === 'final').length === 1 && window.__ai.every(c => c.imgs <= 4 && c.bytes <= 262144)"), "one combining call; every call inside Claude's limits")
+                check(pg.locator("#fTitle").input_value() == "Northern Bank statements Jan-Dec 2026", "the combined reading fills the form")
+                pg.locator("[data-act=file]").click(); pg.wait_for_timeout(600); shot("13-doc-200")
+                check(pg.locator(".tag", has_text="Every page").count() == 1 and pg.locator("text=All 200 pages read").count() == 1, "the document shows every page was read")
+                check(pg.locator("text=Page 57 is faint").count() == 1 and "12345678" not in pg.content(), "issues shown, numbers scrubbed")
+                pg.locator("[data-act=allpages]").click(); pg.wait_for_timeout(400)
+                check(pg.locator(".pages img").count() == 20 and pg.locator("text=Pages 1–20 of 200").count() == 1, "the first 20 pages show")
+                pg.locator("[data-act=pgnext]").click(); pg.wait_for_timeout(400)
+                check(pg.locator("img[alt='Page 21']").count() == 1 and pg.evaluate("window.__calls.includes('pages %s 20+20')" % LONG_FID[-4:]), "the next 20 pages come from page 21")
+                # a 30-page scan: pictures, 4 a call; a stop part-way carries on without reading pages again
+                pg.evaluate("window.__ai.length = 0; window.__failPart = 3")
+                pg.evaluate("window.__push({t:'incoming', from:'pick', items:[{fid:'%s', mime:'application/pdf', name:'scanned-letter.pdf', pages:30, size:17984}]})" % SCAN_FID)
+                pg.wait_for_timeout(500)
+                pg.locator("[data-act=read]").click(); pg.wait_for_timeout(1500)
+                check(pg.locator("text=Claude is busy").count() == 1, "a busy Claude stops the reading with a plain message")
+                first = pg.evaluate("window.__ai.filter(c => c.kind === 'part' && c.ok).map(c => c.part)")
+                pg.evaluate("window.__ai.length = 0")
+                pg.locator("[data-act=read]").click(); pg.wait_for_function("document.querySelector('#fTitle')", timeout=60000)
+                again = pg.evaluate("window.__ai.filter(c => c.kind === 'part').map(c => c.part)")
+                check(len(first) >= 1 and not set(first) & set(again) and set(first) | set(again) == set(str(i) for i in range(1, 9)), "reading again carries on: parts done before aren't asked again (%s then %s)" % (first, again))
+                check(pg.evaluate("window.__ai.every(c => c.imgs <= 4)"), "scanned pages go 4 pictures a call")
+                pg.locator("[data-act=file]").click(); pg.wait_for_timeout(400)
                 # backup
                 pg.goto(html + "#settings"); pg.wait_for_timeout(200)
                 pg.locator("[data-act=backup]").click(); pg.fill("#pw1", "a long enough pw"); pg.fill("#pw2", "a long enough pw"); pg.locator("#shGo").click(); pg.wait_for_timeout(500)
@@ -180,6 +256,15 @@ def main():
                 check(pg2.locator("text=Safe Keeping lives on your phone").is_visible(), "browser without the app explains")
             check(pg.evaluate("window.__pwned") is None, "hostile text never ran (" + theme + ")")
             ctx.close()
+        # an app from before 1.3.0: no text from the phone and no pages past 20, so a long scan asks for the update
+        ctx = b.new_context(viewport={"width": 390, "height": 844})
+        pg = ctx.new_page(); pg.on("pageerror", lambda e: errors.append(str(e)))
+        old = mock.replace("    pagesFrom: (req", "    pagesFromX: (req").replace("pages: (req, fids, maxPx, maxPages) => window.SafeApp.pagesFrom(", "pages: (req, fids, maxPx, maxPages) => window.SafeApp.pagesFromX(").replace("    dataOpen:", "    dataOpenX:")
+        pg.add_init_script(old); pg.goto(html + "#home"); pg.wait_for_timeout(600)
+        pg.evaluate("window.__push({t:'incoming', from:'pick', items:[{fid:'%s', mime:'application/pdf', name:'statements.pdf', pages:200, size:276644}]})" % LONG_FID)
+        pg.wait_for_timeout(500); pg.locator("[data-act=read]").click(); pg.wait_for_timeout(800)
+        check(pg.locator("text=Update Safe Keeping").count() >= 1, "an older app is asked to update for pages past 20")
+        ctx.close()
         # an index that can't be opened: the files on the phone are offered for filing again, one by one
         ctx = b.new_context(viewport={"width": 390, "height": 844})
         pg = ctx.new_page(); pg.on("pageerror", lambda e: errors.append(str(e)) if "Fetch API cannot load file" not in str(e) else None)

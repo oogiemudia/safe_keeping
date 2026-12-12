@@ -6,3 +6,4 @@ tests/shots/
 *.keystore
 key.b64
 javac.*.args
+tests/fixtures/

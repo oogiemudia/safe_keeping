@@ -50,7 +50,7 @@ queue it collects with `SafeApp.poll()`: `incoming`, `pages`, `locked`, `unlocke
 
 ## How updates reach the phone
 
-1. **Screen changes**: republish `web/app.html` to the artifact (as `index.html` and `app.html`). The app shows them the next time it opens.
+1. **Screen changes**: republish `web/app.html` to the artifact (as `index.html` and `app.html`), with `web/lib/` beside it as `lib/` (pdf.js 6.4.299 legacy build, Apache 2.0, which takes a PDF's own text off its pages so Claude can read long documents). The app shows them the next time it opens.
 2. **App changes**: the app reads `updates/latest.json` here about every 12 hours (at most every 3 hours when opened),
    downloads a newer APK, checks its SHA-256 and that it's signed with the same key, and installs it. It never installs
    while you're using it. On Android 12+, after the first update, later ones install without a tap.
@@ -68,8 +68,9 @@ The signing key is **not** in this repository. Every update must be signed with 
 
 Tests:
 ```
-node tests/logic.test.js           # pack, jobs, dates, privacy scrubbing, lender checks, visa rules, trips, decisions and bundles (133)
-python3 tests/ui_check.py          # every screen with a pretend phone and Claude; hostile text never runs
+node tests/logic.test.js           # pack, jobs, dates, privacy scrubbing, lender checks, visa rules, trips, decisions, bundles, reading in parts (162)
+python3 tests/make_fixtures.py     # (once) a made-up 200-page statement PDF and a 30-page scan for the next check
+python3 tests/ui_check.py          # every screen with a pretend phone and Claude (4 pictures a call); 200-page and scanned reads; hostile text never runs
 AJ=/usr/lib/android-sdk/platforms/android-23/android.jar; mkdir -p out/stubs out/c && javac -source 8 -target 8 -bootclasspath $AJ -d out/stubs $(find android/stubs -name '*.java') && javac -source 8 -target 8 -bootclasspath $AJ -cp out/stubs:android/test/lib/org-json.jar -d out/c $(find android/src -name '*.java') android/test/*.java
 for t in CryptTest UpdateTest PageRulesTest; do java -cp out/c:android/test/lib/org-json.jar:$AJ app.safekeeping.$t; done
 ```

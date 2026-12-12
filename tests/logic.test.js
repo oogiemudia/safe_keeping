@@ -324,5 +324,71 @@ eq(L.stricter("grant", "undecided"), "undecided", "the review can only make it s
 eq(L.stricter("refuse", "grant"), "refuse", "and never more lenient");
 ok(L.clean({kind: "english", inEnglish: false}).lang === "other", "Claude flags a document that isn't in English");
 
+
+// ---------- reading long documents in parts
+{
+  const words = n => Array.from({length: n}, (_, i) => "word" + i).join(" ");
+  const textPage = (n, k) => ({n, text: "Statement page " + n + "\n" + words(k || 300)});
+  // 200 pages, all with their own text (about 2.6 KB each): a few text parts, no pictures
+  const long = Array.from({length: 200}, (_, i) => textPage(i + 1));
+  let plan = L.readPlan(long, 4, 170000);
+  ok(!plan.single && plan.parts.length >= 3 && plan.parts.length <= 5, "200 text pages go in a few parts: " + plan.parts.length);
+  eq(plan.parts.flatMap(p => p.pages), long.map(p => p.n), "every page is in exactly one part, in order");
+  ok(plan.parts.every(p => p.pics.length === 0), "text pages aren't sent as pictures");
+  ok(plan.parts.every(p => p.text.reduce((n, k) => n + L.bytes(long[k - 1].text) + 24, 0) <= 170000), "each part stays under the budget");
+  // 30 scanned pages, Claude takes 4 pictures at a time
+  const scan = Array.from({length: 30}, (_, i) => ({n: i + 1, text: null}));
+  plan = L.readPlan(scan, 4, 170000);
+  ok(!plan.single && plan.parts.length === 8 && plan.parts.every(p => p.pics.length <= 4), "30 scanned pages: 8 parts of no more than 4 pictures");
+  eq(plan.parts.flatMap(p => p.pics), scan.map(p => p.n), "every scanned page is pictured once");
+  // a mix: text pages share a part with up to 4 pictures
+  const mix = Array.from({length: 12}, (_, i) => i % 3 === 2 ? {n: i + 1, text: "  "} : textPage(i + 1, 50));
+  plan = L.readPlan(mix, 4, 170000);
+  ok(!plan.single && plan.parts.length === 1 && plan.parts[0].pics.length === 4 && plan.parts[0].text.length === 8, "a mixed 12-page document: one part, 8 pages of text and 4 pictures");
+  // short documents: one call
+  plan = L.readPlan([{n: 1, text: null}, {n: 2, text: null}], 4, 170000);
+  ok(plan.single && plan.parts[0].pics.length === 2, "a 2-page scan: one call with both pictures");
+  plan = L.readPlan(Array.from({length: 40}, (_, i) => textPage(i + 1, 100)), 4, 170000);
+  ok(plan.single && plan.parts[0].text.length === 40 && plan.parts[0].pics.length === 2, "40 short text pages: one call, the first two pages pictured too");
+  plan = L.readPlan([{n: 1, text: null}, {n: 2, text: null}, {n: 3, text: null}], 1, 170000);
+  ok(!plan.single && plan.parts.length === 3, "one picture a call: one part per scanned page");
+  plan = L.readPlan(scan.slice(0, 5), 0, 170000);
+  ok(plan.parts.every(p => p.pics.length <= 1), "no picture limit given: one at a time");
+}
+eq(L.pageRange([1, 2, 3, 7, 9, 10, 11, 12]), "1–3, 7, 9–12", "pageRange");
+eq(L.pageRange([5]), "5", "pageRange of one page");
+ok(L.hasText("Pay date 30 November 2026 Gross pay 2,500.00 Net pay 2,010.50") && !L.hasText("  Page 3  ") && !L.hasText(null), "hasText");
+eq(L.groups(["a".repeat(100), "b".repeat(100), "c".repeat(100)], 300).length, 2, "notes grouped under the budget");
+eq(L.groups(["a".repeat(500)], 300).length, 1, "a note bigger than the budget still goes, on its own");
+ok(L.partText({facts: ["Account 12345678 closing £900 (p3)"]}, [1, 2, 3]).startsWith("[Pages 1–3] ") && !/12345678/.test(L.partText({facts: ["Account 12345678"]}, [1])), "part notes are labelled and scrubbed");
+// pdf.js text items to lines
+const tItems = [
+  {str: "ACME LTD", transform: [10, 0, 0, 10, 50, 800], width: 50, hasEOL: false},
+  {str: "PAYSLIP", transform: [10, 0, 0, 10, 120, 800], width: 40, hasEOL: true},
+  {str: "Gross", transform: [9, 0, 0, 9, 50, 780], width: 25},
+  {str: "2,500.00", transform: [9, 0, 0, 9, 200, 780], width: 40},
+  {str: "Net", transform: [9, 0, 0, 9, 50, 765], width: 15},
+  {str: "2,010", transform: [9, 0, 0, 9, 200, 765], width: 25}, {str: ".50", transform: [9, 0, 0, 9, 225, 765], width: 12}];
+eq(L.pageText(tItems), "ACME LTD PAYSLIP\nGross 2,500.00\nNet 2,010.50", "pageText keeps lines and joins split numbers");
+eq(L.pageText([]), "", "pageText of a blank page");
+// a full reading and what the review is given
+{
+  const c = L.clean({kind: "statement", title: "Barclays statements", statement: {bank: "Barclays", accountType: "current", salaryIn: Array.from({length: 30}, (_, i) => ({from: "Acme Ltd", amount: 2010, date: "2026-0" + (1 + i % 9) + "-28"}))},
+    digest: "Barclays current account ending 1111, account number 12345678.\n\n\n\nJune: opened £1,204.50, closed £980.10.", issues: [{level: "red", text: "Page 4 of 9 is missing", page: 5}, {level: "x", text: "Faint", page: "two"}, {}]});
+  ok(c.acct.salary.length === 30, "a long statement keeps every salary payment (up to 36)");
+  ok(c.digest && !/12345678/.test(c.digest) && !/\n\n\n/.test(c.digest) && /June: opened/.test(c.digest), "the reading is kept, scrubbed and tidied");
+  eq(c.issues, [{level: "red", text: "Page 4 of 9 is missing", page: 5}, {level: "amber", text: "Faint", page: null}], "document issues are cleaned");
+  const d = {id: "a", kind: "statement", title: "Statements", files: [{fid: "x", pages: 40}], read: "claude"};
+  eq(L.readState(d), "part", "read by the old version: not every page");
+  eq(L.readState(Object.assign({}, d, {readOf: {read: 40}, digest: "x"})), "full", "every page read");
+  eq(L.readState(Object.assign({}, d, {readOf: {read: 20}, digest: "x"})), "part", "some pages read");
+  eq(L.readState({files: [{pages: 1}], read: "me"}), "none", "typed in");
+  eq(L.docPages({files: [{pages: 3}, {}, {pages: 2}]}), 6, "docPages");
+  const ds = Array.from({length: 30}, (_, i) => ({id: "d" + i, kind: "payslip", title: "Payslip " + i, date: "2026-11-30", files: [{pages: 1}], read: "claude", readOf: {read: 1}, digest: "x".repeat(20000), issues: [{text: "Corner cut off", page: 1}]}));
+  const txt = L.reviewDocs(ds, 120000);
+  ok(L.bytes(txt) < 130000 && /every page read/.test(txt) && /Corner cut off \(page 1\)/.test(txt), "review readings stay inside the budget: " + L.bytes(txt));
+  ok(/NOT every page read/.test(L.reviewDocs([d], 50000)) && /typed in by the applicant/.test(L.reviewDocs([{title: "Letter", kind: "other", files: [{}]}], 50000)), "the review is told which documents weren't read in full");
+}
+
 console.log(`logic: ${pass} passed, ${fail} failed`);
 if (fail) process.exit(1);

@@ -95,6 +95,10 @@ public class MainActivity extends Activity {
     private final ConcurrentLinkedQueue<String> events = new ConcurrentLinkedQueue<String>();
     private final List<JSONObject> held = new ArrayList<JSONObject>();      // documents that arrived while locked
     private final ExecutorService work = Executors.newSingleThreadExecutor();
+    // a document's bytes held for the page to read its text, by handle; at most two, dropped on lock
+    private final java.util.LinkedHashMap<String, byte[]> heldData = new java.util.LinkedHashMap<String, byte[]>();
+    private int heldN;
+    static final int MAX_DATA = 48 << 20;
     private volatile long lastPoll;
     private volatile boolean cloudPage;
     private long bounceStart, navAt;
@@ -250,6 +254,7 @@ public class MainActivity extends Activity {
     void lock() {
         if (locked) return;
         locked = true;
+        synchronized (heldData) { heldData.clear(); }
         cover.setVisibility(View.VISIBLE);
         push("locked");
     }
@@ -908,6 +913,63 @@ public class MainActivity extends Activity {
             });
             return true;
         }
+        /** Pictures of up to maxPages pages starting at page "from" (0-based), for paging through or reading a long document. */
+        @JavascriptInterface public boolean pagesFrom(final String req, final String fidsJson, final int maxPx, final int maxPages, final int from) { if (!open("pagesFrom")) return false;
+            if (req == null || !req.matches("[A-Za-z0-9_-]{1,40}")) return false;
+            work.execute(new Runnable() {
+                @Override public void run() {
+                    JSONObject o;
+                    try { o = locked ? new JSONObject().put("error", "Locked") : Vault.pages(MainActivity.this, new JSONArray(fidsJson), maxPx, maxPages, from); }
+                    catch (Exception e) { o = new JSONObject(); try { o.put("error", "Couldn't open that document"); } catch (Exception x) { /* ignore */ } }
+                    try { o.put("t", "pages"); o.put("req", req); } catch (Exception e) { /* ignore */ }
+                    if (!locked) pushObj(o);
+                }
+            });
+            return true;
+        }
+        /**
+         * Opens a document's bytes for the page, which reads a PDF's own text from them (cheaper and sharper for Claude
+         * than pictures). Answers with an event {t:"data", req, h, size, mime} or {error}; then dataRead(h, off, len)
+         * gives base64 pieces and dataClose(h) lets them go. Held only in memory, only while unlocked.
+         */
+        @JavascriptInterface public boolean dataOpen(final String req, final String fid) { if (!open("dataOpen")) return false;
+            if (req == null || !req.matches("[A-Za-z0-9_-]{1,40}") || !Crypt.fidOk(fid)) return false;
+            work.execute(new Runnable() {
+                @Override public void run() {
+                    JSONObject o = new JSONObject();
+                    try {
+                        o.put("t", "data"); o.put("req", req);
+                        if (locked) o.put("error", "Locked");
+                        else {
+                            JSONObject m = Vault.meta(MainActivity.this, fid);
+                            byte[] data = Vault.get(MainActivity.this, fid);
+                            if (data.length > MAX_DATA) o.put("error", "too big");
+                            else {
+                                String h;
+                                synchronized (heldData) {
+                                    h = "h" + (++heldN);
+                                    heldData.put(h, data);
+                                    while (heldData.size() > 2) heldData.remove(heldData.keySet().iterator().next());
+                                }
+                                o.put("h", h); o.put("size", data.length); o.put("mime", m.optString("mime", ""));
+                            }
+                        }
+                    } catch (OutOfMemoryError e) { try { o.put("error", "too big"); } catch (Exception x) { /* ignore */ } }
+                    catch (Exception e) { try { o.put("error", "Couldn't open that document"); } catch (Exception x) { /* ignore */ } }
+                    if (!locked) pushObj(o);
+                }
+            });
+            return true;
+        }
+        @JavascriptInterface public String dataRead(String h, int off, int len) { if (!open("dataRead")) return null;
+            byte[] d;
+            synchronized (heldData) { d = h == null ? null : heldData.get(h); }
+            if (d == null) return null;
+            off = Math.max(0, off); len = Math.max(0, Math.min(len, 4 << 20));
+            if (off >= d.length) return "";
+            return android.util.Base64.encodeToString(d, off, Math.min(len, d.length - off), android.util.Base64.NO_WRAP);
+        }
+        @JavascriptInterface public boolean dataClose(String h) { if (!open("dataClose")) return false; synchronized (heldData) { if (h != null) heldData.remove(h); } return true; }
         @JavascriptInterface public boolean addCamera() { if (!open("addCamera")) return false; runOnUiThread(new Runnable() { @Override public void run() { openCamera(); } }); return true; }
         @JavascriptInterface public boolean addPick() { if (!open("addPick")) return false; runOnUiThread(new Runnable() { @Override public void run() { openPicker(); } }); return true; }
         @JavascriptInterface public boolean shareFiles(final String json, final String title, final String text) { if (!open("shareFiles")) return false;
