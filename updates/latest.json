@@ -1,9 +1,9 @@
 {
-  "versionCode": 2,
-  "versionName": "1.1.0",
-  "apk": "https://raw.githubusercontent.com/oogiemudia/safe_keeping/main/updates/safe-keeping-1.1.0.apk",
-  "sha256": "31bf056f3e6b20a59a2fc95344e29839a130a3789a17254e9de1f261881515e7",
-  "size": 144372,
+  "versionCode": 3,
+  "versionName": "1.2.0",
+  "apk": "https://raw.githubusercontent.com/oogiemudia/safe_keeping/main/updates/safe-keeping-1.2.0.apk",
+  "sha256": "c9e8c514ab907b399e2823f6d26f15d7b0b649a3ffb75a2b881a6f6cbb13f998",
+  "size": 152564,
   "minSdk": 24,
-  "notes": "Visa & settlement: Go or No checks for your Skilled Worker switch, ILR and citizenship, a trips-abroad counter, and ways to save, open and send several documents."
+  "notes": "Visa decisions: Grant, Refusal, Invalid or Can't decide yet for each application, a caseworker review of your documents, and an application bundle saved in upload order."
 }

@@ -775,7 +775,9 @@ public class MainActivity extends Activity {
      * Plain copies in Downloads › Safe Keeping, so a website's file picker (the UKVI forms, a broker's upload) can reach
      * them. They aren't encrypted there: the page keeps a reminder until they're deleted with deleteSaved.
      */
-    private JSONObject saveCopies(String json) {
+    private JSONObject saveCopies(String json) { return saveCopies(json, null); }
+    /** folder: a sub-folder of Downloads › Safe Keeping for one application's bundle. Items with "text" are saved as text files. */
+    private JSONObject saveCopies(String json, String folder) {
         JSONObject r = new JSONObject();
         JSONArray uris = new JSONArray();
         int n = 0;
@@ -783,20 +785,24 @@ public class MainActivity extends Activity {
             JSONArray a = new JSONArray(json);
             Set<String> names = new HashSet<String>();
             File legacy = null;
+            String sub = folder == null ? "" : safeName(folder).replace(".", " ").trim();
+            String rel = android.os.Environment.DIRECTORY_DOWNLOADS + "/Safe Keeping" + (sub.isEmpty() ? "" : "/" + sub);
             for (int i = 0; i < a.length() && i < 200; i++) {
                 JSONObject f = a.getJSONObject(i);
                 String fid = f.optString("fid");
-                if (!Crypt.fidOk(fid) || !Vault.has(this, fid)) continue;
+                boolean isText = f.has("text") && !f.has("fid");
+                if (!isText && (!Crypt.fidOk(fid) || !Vault.has(this, fid))) continue;
                 String name = safeName(f.optString("name", "Document"));
                 String base = name;
                 for (int k = 2; names.contains(name.toLowerCase(Locale.ROOT)); k++) name = base.replaceFirst("(\\.[a-z]+)?$", " (" + k + ")$1");
                 names.add(name.toLowerCase(Locale.ROOT));
-                byte[] data = Vault.get(this, fid);
+                byte[] data = isText ? f.optString("text", "").getBytes("UTF-8") : Vault.get(this, fid);
+                if (isText && !name.toLowerCase(Locale.ROOT).endsWith(".txt")) name = name + ".txt";
                 if (Build.VERSION.SDK_INT >= 29) {
                     android.content.ContentValues cv = new android.content.ContentValues();
                     cv.put("_display_name", name);
-                    cv.put("mime_type", FilesProvider.mime(name));
-                    cv.put("relative_path", android.os.Environment.DIRECTORY_DOWNLOADS + "/Safe Keeping");
+                    cv.put("mime_type", isText ? "text/plain" : FilesProvider.mime(name));
+                    cv.put("relative_path", rel);
                     Uri item = getContentResolver().insert(Uri.parse("content://media/external/downloads"), cv);
                     if (item == null) throw new IOException("Downloads isn't available");
                     OutputStream os = getContentResolver().openOutputStream(item);
@@ -804,7 +810,7 @@ public class MainActivity extends Activity {
                     try { os.write(data); } finally { os.close(); }
                     uris.put(item.toString());
                 } else {
-                    if (legacy == null) { legacy = new File(getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS), "Safe Keeping"); legacy.mkdirs(); }
+                    if (legacy == null) { legacy = new File(getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS), "Safe Keeping" + (sub.isEmpty() ? "" : "/" + sub)); legacy.mkdirs(); }
                     File out = new File(legacy, name);
                     FileOutputStream os = new FileOutputStream(out);
                     try { os.write(data); } finally { os.close(); }
@@ -815,7 +821,7 @@ public class MainActivity extends Activity {
             r.put("ok", n > 0);
             r.put("n", n);
             r.put("uris", uris);
-            r.put("message", n == 0 ? "Nothing was saved" : "Saved " + n + " cop" + (n == 1 ? "y" : "ies") + " to Downloads › Safe Keeping. Delete them once you've uploaded them.");
+            r.put("message", n == 0 ? "Nothing was saved" : "Saved " + n + " file" + (n == 1 ? "" : "s") + " to Downloads › Safe Keeping" + (sub.isEmpty() ? "" : " › " + sub) + ". Delete them once you've uploaded them.");
             Log.add(this, "Saved " + n + " plain cop" + (n == 1 ? "y" : "ies") + " to Downloads");
         } catch (Exception e) {
             try { r.put("ok", n > 0); r.put("n", n); r.put("uris", uris); r.put("message", (n > 0 ? "Saved " + n + ", then it stopped: " : "Couldn't save the copies: ") + e.getMessage()); } catch (Exception x) { /* ignore */ }
@@ -966,6 +972,10 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface public boolean saveFiles(final String json) { if (!open("saveFiles")) return false;
             work.execute(new Runnable() { @Override public void run() { if (locked) return; JSONObject r = saveCopies(json); try { r.put("t", "saved"); } catch (Exception e) { /* ignore */ } pushObj(r); } });
+            return true;
+        }
+        @JavascriptInterface public boolean saveBundle(final String json, final String folder) { if (!open("saveBundle")) return false;
+            work.execute(new Runnable() { @Override public void run() { if (locked) return; JSONObject r = saveCopies(json, folder); try { r.put("t", "saved"); } catch (Exception e) { /* ignore */ } pushObj(r); } });
             return true;
         }
         @JavascriptInterface public int deleteSaved(String json) { if (!open("deleteSaved")) return 0; return MainActivity.this.deleteSaved(json); }

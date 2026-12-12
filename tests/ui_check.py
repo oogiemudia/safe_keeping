@@ -45,7 +45,8 @@ def household():
     n += 1; docs.append(doc(n, kind="other", title=HOSTILE, issuer=HOSTILE, summary=HOSTILE, memo=HOSTILE, notes=[{"level": "red", "text": HOSTILE}]))
     visa = {"current": {"type": "dependant", "expires": "2027-08-01", "since": "2024-06-01"},
             "job": {"cosDate": "2027-01-10", "soc": "2312", "scale": "unqualified", "salary": 26500, "sponsor": HOSTILE, "sponsorChecked": "2027-01-05", "cosRef": HOSTILE},
-            "english": {"how": "ecctis"}, "family": {}, "trips": [{"id": "t1", "out": "2025-12-20", "back": "2026-01-10", "where": HOSTILE}]}
+            "english": {"how": "ecctis"}, "family": {}, "trips": [{"id": "t1", "out": "2025-12-20", "back": "2026-01-10", "where": HOSTILE}],
+            "answers": {"history": "no", "crime": "no", "nhs": "no"}}
     return {"v": 1, "docs": docs, "visa": visa, "jobs": [{"id": "j1", "title": HOSTILE, "due": "2026-12-01", "every": ""}], "done": {}, "mute": {}, "pending": [], "backupAt": 0,
             "settings": {"remindTime": "19:00", "applyFrom": "2027-06", "people": [{"id": "me", "name": "Sam", "mortgage": True}, {"id": "p2", "name": HOSTILE, "mortgage": False}]}}
 
@@ -74,6 +75,7 @@ MOCK = r"""
     deleteFiles: s => { log.push("deleteFiles " + s); return JSON.parse(s).length; },
     shareFiles: (f, t, x) => { window.__shared = {files: JSON.parse(f), title: t, text: x}; return true; },
     saveFiles: f => { const n = JSON.parse(f).length; window.__savedFiles = JSON.parse(f); setTimeout(() => push({t: "saved", ok: true, n, uris: JSON.parse(f).map((x, i) => "content://media/external/downloads/" + (100 + i)), message: "Saved " + n}), 30); return true; },
+    saveBundle: (f, folder) => { window.__bundle = {files: JSON.parse(f), folder}; const n = JSON.parse(f).length; setTimeout(() => push({t: "saved", ok: true, n, uris: JSON.parse(f).map((x, i) => "content://media/external/downloads/" + (200 + i)), message: "Saved " + n}), 30); return true; },
     deleteSaved: u => { window.__deleted = JSON.parse(u); return JSON.parse(u).length; },
     openFile: (fid, name) => { window.__opened = {fid, name}; return true; },
     backupMake: p => { log.push("backupMake"); setTimeout(() => push({t: "backup", ok: true, message: "Backed up 12 documents"}), 30); return true; },
@@ -81,6 +83,10 @@ MOCK = r"""
     prefGet: () => null, prefSet: () => {}, testReminder: () => "Sent a test reminder"
   };
   window.claude = {use: async name => name === "sample" ? Object.assign(async (input, opts) => {
+      if (/senior caseworker/.test(input)) { window.__review = {input, imgs: (opts && opts.images || []).length, tier: opts && opts.modelTier};
+        return {text: JSON.stringify({decision: "request", headline: "Evidence of the sponsor's details is needed before a decision. " + "%HOST%", confidence: "medium",
+          findings: [{area: "validity", requirement: "Certificate of sponsorship", outcome: "needs evidence", reason: "Not yet assigned."}, {area: "eligibility", requirement: "English", outcome: "met", reason: "Ecctis statement seen."}],
+          requests: ["The certificate of sponsorship reference once assigned"], documentIssues: [{document: "Passport", issue: "Number 123456789 partly obscured", level: "amber"}]})}; }
       window.__prompt = input; window.__imgs = (opts && opts.images || []).length;
       return {text: JSON.stringify({kind: "payslip", title: "Payslip Acme Ltd December 2026", issuer: "Acme Ltd", person: "Sam", date: "2026-12-31",
         payslip: {employer: "Acme Ltd", payDate: "2026-12-31", frequency: "monthly", gross: 2500, net: 2010.5, taxCode: "1257L"},
@@ -120,6 +126,8 @@ def main():
             pg.goto(html + "#visa"); pg.wait_for_timeout(400); shot("5b-visa")
             check(pg.locator("text=Visa & settlement").first.is_visible(), "visa screen opens")
             check(pg.locator(".tag.ok", has_text="Go").count() >= 5, "switch checks show Go")
+            check(pg.locator(".decision").count() == 1 and pg.locator(".decision .tag").first.inner_text() in ["Can't decide yet", "Grant expected", "Refusal expected", "Invalid", "Too early"], "a decision is shown")
+            check(pg.locator("text=Application bundle").is_visible(), "the bundle is shown")
             pg.locator("[data-stage=ilr]").click(); pg.wait_for_timeout(300); shot("5c-ilr")
             check(pg.locator("text=Add the date your Skilled Worker visa started").first.is_visible(), "ILR asks for the Skilled Worker start date")
             pg.goto(html + "#dates"); pg.wait_for_timeout(300); shot("5-dates")
@@ -143,8 +151,12 @@ def main():
                 pg.locator("[data-stage=switch]").click(); pg.wait_for_timeout(200)
                 pg.fill("#tOut", "2027-03-01"); pg.fill("#tBack", "2027-03-20"); pg.fill("#tWhere", "Lagos"); pg.locator("[data-act=addtrip]").click(); pg.wait_for_timeout(300)
                 check(pg.locator("text=18 whole days away").first.is_visible(), "a trip counts whole days away")
-                pg.locator("[data-act=savestage]").click(); pg.wait_for_timeout(500)
-                check(pg.evaluate("(window.__savedFiles || []).length") >= 2, "stage documents saved for uploading")
+                pg.locator("[data-act=savebundle]").click(); pg.wait_for_timeout(500)
+                check(pg.evaluate("window.__bundle && window.__bundle.files[0].name.startsWith('00 Contents') && window.__bundle.files.some(f => /^01 Identity - Passport/.test(f.name)) && /Skilled Worker switch/.test(window.__bundle.folder)"), "bundle saved in order with a contents list")
+                pg.locator("[data-act=review]").click(); pg.wait_for_timeout(900); shot("5d-review")
+                check(pg.evaluate("window.__review && window.__review.imgs >= 2 && window.__review.tier === 'complex' && /PICTURES/.test(window.__review.input)"), "the caseworker review reads the bundle's documents")
+                check(pg.locator(".decision .tag").first.inner_text() == "Can't decide yet", "the review can make the decision stricter")
+                check("123456789" not in pg.content(), "numbers in the review are scrubbed")
                 pg.goto(html + "#dates"); pg.wait_for_timeout(300)
                 check(pg.locator("text=in Downloads › Safe Keeping").first.is_visible(), "a reminder to delete the copies")
                 pg.locator("[data-delcopies]").first.click(); pg.wait_for_timeout(300)

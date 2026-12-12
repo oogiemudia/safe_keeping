@@ -192,7 +192,7 @@ eq(L.whoGuess("Jordan", ix), "me", "anyone else defaults to you");
 const V = JSON.parse(JSON.stringify(ix));
 V.docs.push(doc({kind: "english", title: "Ecctis statement", date: "2024-03-01"}));
 V.visa = {current: {type: "dependant", expires: "2027-08-01", since: "2024-06-01"}, job: {cosDate: "2027-01-10", soc: "2312", scale: "unqualified", salary: 26500, sponsor: "Acme College", sponsorChecked: "2027-01-05"},
-  english: {how: "ecctis"}, family: {}, trips: []};
+  english: {how: "ecctis"}, family: {}, trips: [], answers: {history: "no", crime: "no", nhs: "no"}};
 let sw = L.switchChecks(V, "2027-01-20");
 const ck = (list, k) => list.find(x => x.key === k);
 ok(sw.every(x => x.status === "go"), "switch: every check Go: " + JSON.stringify(sw.filter(x => x.status !== "go").map(x => [x.key, x.why])));
@@ -260,7 +260,7 @@ ok(pre.some(j => j.key === "cos:2027-01-10" && /10 Apr 2027/.test(j.title)) && p
 V.visa.sw.start = "2027-02-15";
 // citizenship
 V.visa.ilr = {granted: "2032-03-20"};
-V.visa.answers = {breach: "no", character: "no"}; V.visa.cit = {referees: true};
+V.visa.answers = Object.assign(V.visa.answers, {breach: "no", character: "no"}); V.visa.cit = {referees: true};
 V.visa.trips = [{id: "e", out: "2031-01-01", back: "2031-04-11"}];
 let ct = L.citChecks(V, "2033-03-25");
 ok(ck(ct, "ilr").status === "go" && ck(ct, "away5").status === "go" && ck(ct, "away1").status === "go", "citizenship: 12 months after ILR, absences fine: " + JSON.stringify(ct.filter(x => x.status !== "go").map(x => [x.key, x.why])));
@@ -275,6 +275,54 @@ ok(L.stageDocs(V, "ilr", "2032-02-20").some(d => d.kind === "lifeinuk") && L.sta
 ok(/Total: \d+ days/.test(L.tripsText(V.visa.trips)), "trips list for the forms");
 const cv = L.clean({kind: "evisa", title: "eVisa", visa: {type: "Skilled Worker", validFrom: "2027-02-15", validTo: "2032-02-14", soc: "2312"}});
 ok(cv.expires === "2032-02-14" && cv.vz.soc === "2312", "Claude's reading of an eVisa gives its end date");
+
+
+// ---------- decisions and the bundle
+const D = JSON.parse(JSON.stringify(ix));
+D.docs = D.docs.filter(d => d.kind !== "passport");
+D.docs.push(doc({kind: "passport", title: "Passport", expires: "2030-05-01"}), doc({kind: "english", title: "Ecctis statement"}), doc({kind: "evisa", title: "eVisa", expires: "2027-08-01"}),
+  doc({kind: "qualification", title: "Degree certificate"}));
+D.visa = {current: {type: "dependant", expires: "2027-08-01", since: "2024-06-01"}, job: {cosDate: "2027-01-10", soc: "2312", scale: "unqualified", salary: 26500, sponsor: "Acme College", sponsorChecked: "2027-01-05"},
+  english: {how: "ecctis"}, family: {}, trips: [], answers: {history: "no", crime: "no", nhs: "no"}};
+const dec = (st, t) => L.decide(L.visaChecks(D, st, t), L.bundle(D, st, t));
+eq(dec("switch", "2027-01-20").outcome, "grant", "every requirement met: grant expected");
+D.visa.job.salary = 24000;
+let r1 = dec("switch", "2027-01-20");
+ok(r1.outcome === "refuse" && r1.reasons[0].title.includes("salary"), "salary below the floor: refusal expected, naming it");
+D.visa.job.salary = 26500;
+ok(dec("switch", "2027-04-20").outcome === "invalid", "certificate older than 3 months: invalid, rejected without a decision");
+D.visa.answers.nhs = "";
+ok(dec("switch", "2027-01-20").outcome === "undecided", "an unanswered suitability question: can't decide yet");
+D.visa.answers.nhs = "yes";
+ok(dec("switch", "2027-01-20").outcome === "refuse", "NHS debt answered yes: refusal expected");
+D.visa.answers.nhs = "no";
+D.docs.find(d => d.kind === "english").lang = "other";
+const r2 = dec("switch", "2027-01-20");
+ok(r2.outcome === "undecided" && /certified translation/.test(r2.extra[0]), "a document not in English without a translation isn't accepted: can't decide yet");
+D.docs.find(d => d.kind === "english").translated = true;
+eq(dec("switch", "2027-01-20").outcome, "grant", "translation included: accepted again");
+D.visa.family = {partner: true, kids: 1};
+const r3 = dec("switch", "2027-01-20");
+ok(r3.outcome === "grant" && r3.dependants.length === 1 && !r3.dependants[0].ok, "dependants are decided on their own: missing papers don't change your decision");
+D.visa.family = {};
+const bs = L.bundle(D, "switch", "2027-01-20");
+eq(bs.map(x => x.name), ["Identity", "Current permission", "Certificate of sponsorship", "English language"], "switch bundle in upload order (money not needed after 12 months)");
+ok(bs[3].items.length === 2 && bs[3].items[1].label === "Degree certificate", "Ecctis statement with the degree behind it");
+const bf = L.bundleFiles(D, bs);
+ok(bf[0].name === "01 Identity - Passport.pdf" && bf.some(f => /^04a English language - Ecctis statement\.pdf$/.test(f.name)) && bf.some(f => /^04b /.test(f.name)), "numbered, descriptive file names: " + bf.map(f => f.name).join(" | "));
+D.visa.current.since = "2026-06-01";
+ok(L.bundle(D, "switch", "2027-01-20").some(x => x.name === "Money"), "under 12 months: a Money section");
+D.visa.current.since = "2024-06-01";
+D.visa.sw = {start: "2027-02-15"};
+ok(dec("ilr", "2030-01-01").outcome === "early", "ILR before the qualifying date: too early");
+const ib = L.bundle(D, "ilr", "2037-03-01");
+ok(ib.map(x => x.name).join(",") === "Identity,Immigration history,Life in the UK and English,Employment and pay,Time outside the UK", "ILR bundle sections: " + ib.map(x => x.name));
+ok(L.bundleFiles(D, ib).some(f => f.text && /Trips outside the UK/.test(f.text)), "the trips list goes in as a file");
+const txt2 = L.bundleText(D, "switch", bs, L.decide(L.visaChecks(D, "switch", "2027-01-20"), bs));
+ok(/Grant expected/.test(txt2) && /01 Identity/.test(txt2) && /isn't one of the documents to upload/.test(txt2), "contents list for the bundle");
+eq(L.stricter("grant", "undecided"), "undecided", "the review can only make it stricter");
+eq(L.stricter("refuse", "grant"), "refuse", "and never more lenient");
+ok(L.clean({kind: "english", inEnglish: false}).lang === "other", "Claude flags a document that isn't in English");
 
 console.log(`logic: ${pass} passed, ${fail} failed`);
 if (fail) process.exit(1);
