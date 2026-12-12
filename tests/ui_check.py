@@ -135,6 +135,16 @@ def main():
                 check(pg2.locator("text=Safe Keeping lives on your phone").is_visible(), "browser without the app explains")
             check(pg.evaluate("window.__pwned") is None, "hostile text never ran (" + theme + ")")
             ctx.close()
+        # an index that can't be opened: the files on the phone are offered for filing again, one by one
+        ctx = b.new_context(viewport={"width": 390, "height": 844})
+        pg = ctx.new_page(); pg.on("pageerror", lambda e: errors.append(str(e)) if "Fetch API cannot load file" not in str(e) else None)
+        broken = mock.replace("loadIndex: () => index ? JSON.stringify(index) : null", "loadIndex: () => '!damaged'").replace(
+            "listFiles: () => JSON.stringify([])", "listFiles: () => JSON.stringify([{fid:'%032x', mime:'application/pdf', pages:2}, {fid:'%032x', mime:'image/jpeg', pages:1}, {fid:'%032x', mime:'image/jpeg', pages:1}])" % (7, 8, 9))
+        pg.add_init_script(broken); pg.goto(html + "#home"); pg.wait_for_timeout(500)
+        pg.screenshot(path=str(SHOTS / "10-recover.png"), full_page=True)
+        check(pg.locator("text=couldn't be opened").first.is_visible(), "a damaged index is explained")
+        check(pg.locator("text=3 documents are waiting to be filed").is_visible(), "every file on the phone is offered again, one by one")
+        ctx.close()
         b.close()
     for e in errors: print("PAGE ERROR:", e)
     print(f"ui_check: {len(fails)} failed, {len(errors)} page errors; screenshots in tests/shots/")

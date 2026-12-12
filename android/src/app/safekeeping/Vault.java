@@ -121,16 +121,26 @@ final class Vault {
     }
 
     // ------------------------------------------------------------------ the index
-    static String loadIndex(Context c) throws Exception {
-        File f = new File(dir(c), "index.bin");
-        if (!f.exists()) return null;
-        try { return new String(Crypt.open(key(c), read(f), "index"), Crypt.UTF8); }
-        catch (Exception e) {
-            File bak = new File(dir(c), "index.bak");
-            if (!bak.exists()) throw e;
-            Log.add(c, "Vault: the index couldn't be read, so the copy before it was used");
-            return new String(Crypt.open(key(c), read(bak), "index"), Crypt.UTF8);
+    /**
+     * The index, or null when there isn't one yet. If neither it nor the copy before it can be opened, the damaged one is
+     * kept aside (index.broken-<time>) so the next save can't overwrite it, and the error goes to the page, which then
+     * offers every file on the phone for filing again.
+     */
+    static synchronized String loadIndex(Context c) throws Exception {
+        File f = new File(dir(c), "index.bin"), bak = new File(dir(c), "index.bak");
+        if (!f.exists() && !bak.exists()) return null;
+        Exception first = null;
+        for (File x : new File[]{f, bak}) {
+            if (!x.exists()) continue;
+            try {
+                String s = new String(Crypt.open(key(c), read(x), "index"), Crypt.UTF8);
+                if (x == bak) Log.add(c, "Vault: the index couldn't be read, so the copy before it was used");
+                return s;
+            } catch (Vault.Lost e) { throw e; } catch (Exception e) { if (first == null) first = e; }
         }
+        if (f.exists()) f.renameTo(new File(dir(c), "index.broken-" + System.currentTimeMillis()));
+        Log.add(c, "Vault: the index couldn't be opened and was set aside");
+        throw first != null ? first : new IOException("unreadable");
     }
     static synchronized boolean saveIndex(Context c, String json) {
         if (json == null || json.length() > 20 * 1024 * 1024) return false;

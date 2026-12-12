@@ -427,7 +427,7 @@ public class MainActivity extends Activity {
                         InputStream in = getContentResolver().openInputStream(u);
                         if (in == null) throw new IOException("Nothing to read");
                         byte[] data;
-                        try { data = Crypt.readAll(in, Vault.MAX_FILE); } catch (IOException e) { throw new IOException((name == null ? "A file" : name) + " is bigger than 30 MB"); } finally { in.close(); }
+                        try { data = Crypt.readAll(in, Vault.MAX_FILE); } catch (IOException e) { throw "too big".equals(e.getMessage()) ? new IOException((name == null ? "A file" : name) + " is bigger than 30 MB") : e; } finally { in.close(); }
                         items.put(Vault.keep(MainActivity.this, data, typeOf(u, hint), name));
                     } catch (OutOfMemoryError e) {
                         problems.add("A file was too big for the phone to take in.");
@@ -772,7 +772,8 @@ public class MainActivity extends Activity {
 
         // ---------------- the vault (only while unlocked)
         @JavascriptInterface public String vaultState() { if (!open("vaultState")) return null; return Vault.state(MainActivity.this); }
-        @JavascriptInterface public String loadIndex() { if (!open("loadIndex")) return null; try { return Vault.loadIndex(MainActivity.this); } catch (Exception e) { Log.add(MainActivity.this, "Vault: index unreadable: " + e.getMessage()); return null; } }
+        /** The index; "!" and a reason if it couldn't be opened (the page then offers the files for filing again). */
+        @JavascriptInterface public String loadIndex() { if (!open("loadIndex")) return null; try { return Vault.loadIndex(MainActivity.this); } catch (Exception e) { return "!" + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()); } }
         @JavascriptInterface public boolean saveIndex(String json) { if (!open("saveIndex")) return false; return Vault.saveIndex(MainActivity.this, json); }
         @JavascriptInterface public String listFiles() { if (!open("listFiles")) return null; return Vault.list(MainActivity.this); }
         @JavascriptInterface public int deleteFiles(String json) { if (!open("deleteFiles")) return 0; try { return Vault.delete(MainActivity.this, new JSONArray(json)); } catch (Exception e) { return 0; } }
@@ -791,7 +792,11 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface public boolean addCamera() { if (!open("addCamera")) return false; runOnUiThread(new Runnable() { @Override public void run() { openCamera(); } }); return true; }
         @JavascriptInterface public boolean addPick() { if (!open("addPick")) return false; runOnUiThread(new Runnable() { @Override public void run() { openPicker(); } }); return true; }
-        @JavascriptInterface public boolean shareFiles(String json, String title, String text) { if (!open("shareFiles")) return false; return MainActivity.this.shareFiles(json, title, text); }
+        @JavascriptInterface public boolean shareFiles(final String json, final String title, final String text) { if (!open("shareFiles")) return false;
+            // copying a big pack takes a moment: done off the page's thread so the screen doesn't freeze
+            work.execute(new Runnable() { @Override public void run() { if (!locked && !MainActivity.this.shareFiles(json, title, text)) toast("Couldn't share those files"); } });
+            return true;
+        }
         @JavascriptInterface public boolean backupMake(String password) { if (!open("backupMake")) return false;
             if (password == null || password.length() < 10) return false;
             backupPassword = password;

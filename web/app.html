@@ -739,8 +739,9 @@ function load() {
   S.vault = jget("vaultState") || {ok: true};
   if (S.vault.ok === false) { S.ix = null; S.loaded = true; S.note = S.vault.why || "The documents on this phone can't be opened."; render(); return; }
   const raw = bridge("loadIndex");
-  try { S.ix = fill(raw ? JSON.parse(raw) : null); S.note = ""; }
-  catch (e) { S.ix = fill(null); S.note = "The list of documents couldn't be read. Restore a backup in Settings."; }
+  S.note = "";
+  if (raw && raw[0] === "!") { S.ix = fill(null); S.note = "The list of your documents couldn't be opened, so the files on the phone are shown below for filing again (Claude can read them all in one go). If you have a backup, restoring it in Settings brings the details back."; }
+  else { try { S.ix = fill(raw ? JSON.parse(raw) : null); } catch (e) { S.ix = fill(null); S.note = "The list of documents couldn't be read. Restore a backup in Settings."; } }
   S.loaded = true;
   findOrphans();
   render(); syncReminders(); linkPush(); offlineCopy();
@@ -763,7 +764,9 @@ function findOrphans() {
   S.ix.docs.forEach(d => d.files.forEach(f => known.add(f.fid)));
   S.ix.pending.forEach(g => g.files.forEach(f => known.add(f.fid)));
   const lost = all.filter(f => f && f.fid && !known.has(f.fid));
-  if (lost.length) { S.ix.pending.push({gid: uid(), files: lost.map(f => ({fid: f.fid, mime: f.mime || "", name: "Found on the phone", pages: f.pages || 1, size: f.size || 0})), at: Date.now()}); save(true); }
+  // each found file is offered on its own: there's no telling which pictures were pages of one document
+  for (const f of lost) S.ix.pending.push({gid: uid(), files: [{fid: f.fid, mime: f.mime || "", name: f.name || "Found on the phone", pages: f.pages || 1, size: f.size || 0}], at: Date.now()});
+  if (lost.length) save(true);
 }
 function syncReminders() {
   if (!HAS_APP || !S.ix) return;
