@@ -273,7 +273,7 @@ ol.qs{margin:4px 0;padding-left:20px;display:flex;flex-direction:column;gap:4px;
 /* =============================================================== LOGIC-START
    Pure functions, no page access: tested in Node by tests/logic.test.js. */
 const L = {};
-L.PAGE_VERSION = "1.6.0+2026-12-12";
+L.PAGE_VERSION = "1.6.1+2026-12-13";
 
 /* ---------- dates: plain YYYY-MM-DD strings, read at local noon so clocks and time zones never shift a day */
 L.iso = d => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
@@ -1472,9 +1472,15 @@ L.checkSum = cs => {
 };
 /* the facts another app needs to give a document its own, second check (money and home-buying documents only; never visa papers) */
 L.VERIFY_KINDS = ["payslip", "p60", "statement", "savings", "credit", "passport", "licence", "idother", "address", "aip", "counciltax", "creditreport"];
-L.verifyList = (ix, today) => (ix.docs || []).filter(d => L.VERIFY_KINDS.includes(d.kind))
+/* a credit report filed under another name (e.g. "other") still counts as one for the other apps */
+L.CREDIT_WORDS = /credit (report|file|score|check)|experian|equifax|transunion|clearscore|credit ?karma|checkmyfile/i;
+L.asVerifyKind = d => (L.VERIFY_KINDS.includes(d.kind) ? d.kind : ["other", "", undefined].includes(d.kind) && L.CREDIT_WORDS.test((d.title || "") + " " + (d.issuer || "")) ? "creditreport" : "");
+/* what Claude's reading of a credit report found, in short, for the other apps (no numbers kept: L.scrub) */
+L.findings = d => (Array.isArray(d.notes) ? d.notes : []).concat(Array.isArray(d.issues) ? d.issues : [])
+  .filter(z => z && z.text).slice(0, 6).map(z => ({level: z.level === "red" ? "red" : z.level === "green" ? "green" : "amber", text: L.scrub(String(z.text)).slice(0, 200)}));
+L.verifyList = (ix, today) => (ix.docs || []).filter(d => L.asVerifyKind(d))
   .sort((a, b) => ((b.pay && b.pay.payDate) || b.to || b.date || "").localeCompare((a.pay && a.pay.payDate) || a.to || a.date || "")).slice(0, 30)
-  .map(d => ({ref: d.id, kind: d.kind, title: d.title || L.kind(d.kind).name, issuer: d.issuer || "", person: d.person || "", date: d.date || "", from: d.from || "", to: d.to || "", expires: d.expires || "",
+  .map(d => ({ref: d.id, kind: L.asVerifyKind(d), findings: L.asVerifyKind(d) === "creditreport" ? L.findings(d) : undefined, title: d.title || L.kind(L.asVerifyKind(d)).name, issuer: d.issuer || "", person: d.person || "", date: d.date || "", from: d.from || "", to: d.to || "", expires: d.expires || "",
     pay: d.pay ? {employer: d.pay.employer || "", freq: d.pay.freq || "", payDate: d.pay.payDate || "", gross: d.pay.gross == null ? null : d.pay.gross, net: d.pay.net == null ? null : d.pay.net} : null,
     acct: d.acct ? {bank: d.acct.bank || "", type: d.acct.type || "", last4: d.acct.last4 || "", opening: d.acct.opening == null ? null : d.acct.opening, closing: d.acct.closing == null ? null : d.acct.closing} : null}));
 
@@ -1651,6 +1657,7 @@ function linkPush() {
   linkT = setTimeout(() => {
     const out = L.linkOut(S.ix, L.today());
     out.expiring = out.renewals.slice(0, 5).map(r => ({title: r.title, date: r.date}));     // what version 1 readers look for
+    out.app = String(bridge("version") || "").slice(0, 20);                                    // so the other apps can say which Safe Keeping is installed
     bridge("linkPut", JSON.stringify(out));
   }, 1200);
 }

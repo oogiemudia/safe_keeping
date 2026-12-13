@@ -550,6 +550,20 @@ const dropTests = (async () => {
 })();
 
 dropTests.then(() => {
+
+// credit reports reach the other apps even when filed as "other", with what Claude's reading found (numbers removed)
+{
+  const ix = {docs: [
+    {id: "c1", kind: "other", title: "Experian credit report", date: "2026-12-02", notes: [{level: "green", text: "No missed payments"}, {level: "amber", text: "Old address at 12 Some Road still linked; account 12345678 closed"}]},
+    {id: "c2", kind: "creditreport", title: "Credit report", issuer: "Equifax", date: "2026-11-20"},
+    {id: "o1", kind: "other", title: "Gym membership", date: "2026-12-01"},
+    {id: "v1", kind: "evisa", title: "eVisa credit", date: "2026-12-01"}], visa: {}, settings: {}};
+  const v = L.verifyList(ix, "2026-12-13");
+  const c1 = v.find(x => x.ref === "c1");
+  ok(c1 && c1.kind === "creditreport" && v.some(x => x.ref === "c2") && !v.some(x => x.ref === "o1" || x.ref === "v1"), "a credit report filed as other is shared as a credit report; other docs and visa papers aren't");
+  ok(c1.findings.length === 2 && c1.findings[0].level === "green" && !/12345678/.test(c1.findings[1].text), "its findings go with it, long numbers removed");
+  ok(v.find(x => x.ref === "c2").findings.length === 0 && v.find(x => x.ref === "c2").findings !== undefined, "a report with no notes shares an empty list");
+}
 console.log(`logic: ${pass} passed, ${fail} failed`);
 if (fail) process.exit(1);
 }).catch(e => { console.log('FAIL: drop tests threw', e); process.exitCode = 1; });
